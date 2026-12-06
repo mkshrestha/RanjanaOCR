@@ -1,0 +1,12 @@
+# Install a PyTorch build appropriate for the target laptop from https://pytorch.org/get-started/locally/
+# (CPU or CUDA wheel); then install this file.
+torch>=2.2.0
+# Pinned <5.0: transformers 5.x's TokenizersBackend fails to load
+# microsoft/trocr-base-printed's tokenizer cleanly.
+transformers>=4.40.0,<5.0.0
+accelerate>=0.30.0
+sentencepiece>=0.2.0
+protobuf>=4.25.0
+Pillow>=10.0.0
+opencv-python-headless>=4.9.0
+numpy>=1.26

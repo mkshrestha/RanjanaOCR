@@ -1,0 +1,84 @@
+# RanjanaOCR — TrOCR Fine-Tuning & Inference
+
+Fine-tunes [TrOCR](https://arxiv.org/abs/2109.10282) (ViT encoder + RoBERTa text decoder) as image-to-token-sequence generation to read Ranjana Lipi glyphs/words and output IAST-transliterated text.
+
+## Module Layout (`models/trocr/`)
+
+| File | Purpose |
+|---|---|
+| `model.py` | Loads `TrOCRProcessor` and `VisionEncoderDecoderModel` and configures decoder/beam generation settings. |
+| `preprocessing.py` | Alpha-flatten, light-background check, optional deskew/binarize (OFF by default), CLAHE (ON by default), and aspect-preserving square padding. |
+| `dataset.py` | Reads `datasets/annotations/labels.csv` (with `--start-line`/`--end-line` slicing and per-class `stratified_holdout`) or `datasets/splits/shared_splits.csv`. |
+| `train.py` | `Seq2SeqTrainer` training entrypoint using `configs/trocr.json` + CLI overrides; writes checkpoints and logs under `outputs/trocr/`. |
+| `evaluate.py` | Evaluates a checkpoint over a `labels.csv` slice or shared split, writing `metrics.json`, `predictions.csv`, and `character_confusions.json` for benchmarking. |
+| `evaluate_checkpoint.py` | Backward-compatible CLI alias forwarding to `evaluate.py`. |
+| `predict.py` | Standalone inference over `--image` files or `--input-dir`, saving predictions to `outputs/trocr/predictions/`. |
+| `requirements-trocr.txt` | TrOCR-specific Python dependencies (`transformers>=4.40.0,<5.0.0`). |
+
+## Configuration
+
+Default settings live in `configs/trocr.json`. Every setting can be overridden via CLI flags or by passing `--config path/to/custom.json`.
+
+## Training Commands (Manual)
+
+### Option A: Stage-Wise Slicing (`labels.csv` + per-class holdout)
+
+Stage 1 — characters (`datasets/annotations/labels.csv` rows `0–18,689`):
+
+```bash
+python -m models.trocr.train \
+    --config configs/trocr.json \
+    --start-line 0 --end-line 18690 \
+    --unit-types character \
+    --output-dir outputs/trocr/checkpoints/stage1_characters \
+    --epochs 15
+```
+
+Continue from Stage 1 onto words (`datasets/annotations/labels.csv` rows `18,690–518,689`):
+
+```bash
+python -m models.trocr.train \
+    --pretrained outputs/trocr/checkpoints/stage1_characters/final \
+    --start-line 18690 \
+    --unit-types word \
+    --output-dir outputs/trocr/checkpoints/stage2_words \
+    --epochs 8
+```
+
+### Option B: Shared Split Manifest (Recommended for CRNN vs TrOCR Benchmarking)
+
+```bash
+python -m models.trocr.train \
+    --config configs/trocr.json \
+    --split-manifest datasets/splits/shared_splits.csv \
+    --unit-types word \
+    --output-dir outputs/trocr/checkpoints/shared_words
+```
+
+## Evaluation & Inference
+
+Evaluate a checkpoint on the shared `test` split:
+
+```bash
+python -m models.trocr.evaluate \
+    --checkpoint outputs/trocr/checkpoints/shared_words/final \
+    --split-manifest datasets/splits/shared_splits.csv \
+    --split test \
+    --unit-types word \
+    --output-dir outputs/trocr/evaluations/shared_words_test
+```
+
+Run standalone inference on images:
+
+```bash
+python -m models.trocr.predict \
+    --checkpoint outputs/trocr/checkpoints/shared_words/final \
+    --input-dir path/to/images \
+    --output-csv outputs/trocr/predictions/predictions.csv
+```
+
+## Preprocessing Notes
+
+- **Deskew and binarize default to OFF**: `scripts/augmentation.py` already applies rotation, blur, and JPEG/noise augmentations so the ViT encoder learns robustness end-to-end. Use `--deskew` / `--binarize` only when consistently preprocessing real manuscript scans for both training and inference.
+- **CLAHE defaults to ON**: Normalizes uneven illumination with minimal distortion on clean renders.
+- **Padding to square**: Preserves glyph aspect ratios across narrow and wide akṣaras.

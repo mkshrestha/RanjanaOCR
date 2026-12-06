@@ -1,0 +1,29 @@
+{
+  "seed": 42,
+  "pretrained": "microsoft/trocr-base-printed",
+  "labels_csv": "datasets/annotations/labels.csv",
+  "split_manifest": null,
+  "output_dir": "outputs/trocr/checkpoints/stage1_words",
+  "start_line": 0,
+  "end_line": null,
+  "unit_types": ["character", "word"],
+  "holdout_per_class": 1,
+  "epochs": 15,
+  "batch_size": 32,
+  "eval_batch_size": 32,
+  "gradient_accumulation_steps": 1,
+  "gradient_checkpointing": false,
+  "optim": "adamw_torch",
+  "learning_rate": 5e-05,
+  "max_target_length": 24,
+  "warmup_ratio": 0.1,
+  "weight_decay": 0.01,
+  "eval_num_beams": 1,
+  "dataloader_num_workers": 2,
+  "dataloader_persistent_workers": true,
+  "preprocessing": {
+    "deskew": false,
+    "binarize": false,
+    "clahe": true
+  }
+}

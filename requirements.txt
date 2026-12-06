@@ -1,0 +1,27 @@
+# Core transliteration
+indic-transliteration>=2.3.0
+
+# Rendering (step 3) - PySide6 for Qt/HarfBuzz-backed complex text shaping
+PySide6>=6.6.0
+
+# Augmentation (step 4)
+Pillow>=10.0.0
+opencv-python-headless>=4.9.0
+albumentations>=1.4.0
+
+# Dataset handling & reporting
+pandas>=2.0.0
+matplotlib>=3.8.0
+
+# Testing
+pytest>=8.0.0
+
+# TrOCR fine-tuning (stage 1: characters; stage 2/3: words)
+torch>=2.2.0
+# Pinned <5.0: transformers 5.x's new TokenizersBackend fails to load
+# microsoft/trocr-base-printed's tokenizer, incorrectly demanding
+# sentencepiece for what's actually a plain BPE (RoBERTa-style) tokenizer.
+transformers>=4.40.0,<5.0.0
+accelerate>=0.30.0
+sentencepiece>=0.2.0  # not required on <5.0, but harmless to keep installed
+protobuf>=4.25.0

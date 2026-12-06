@@ -1,0 +1,9 @@
+# Install a PyTorch build appropriate for the target laptop from https://pytorch.org/get-started/locally/
+# (CPU or CUDA wheel); then install this file. Avoid pinning CUDA-specific torch wheels here.
+torch>=2.2.0
+numpy>=1.26
+Pillow>=10.0
+opencv-python-headless>=4.9
+matplotlib>=3.8
+indic-transliteration>=2.3.0
+PySide6>=6.6.0
