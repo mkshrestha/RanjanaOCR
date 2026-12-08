@@ -1,0 +1,117 @@
+﻿:root {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #28241e;
+  background: #efe7d8;
+  color-scheme: light;
+  --paper: #fcf8ef;
+  --line: #cbbcaa;
+  --ink-muted: #675c50;
+  --maroon: #5b2727;
+  --gold: #d8a576;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { cursor: pointer; font: inherit; }
+button:disabled { cursor: default; }
+button:focus-visible { outline: 2px solid #9a4d35; outline-offset: 3px; }
+h1, h2, p, figure { margin: 0; }
+
+.studio {
+  max-width: 1440px;
+  min-height: 100vh;
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(302px, 34%) minmax(0, 1fr);
+  border-inline: 1px solid #d9cbbb;
+}
+.masthead { background: var(--maroon); color: #fff0db; }
+.frame { padding: clamp(26px, 4.4vw, 67px); display: grid; gap: 35px; }
+.brand-glyph { width: 68px; height: 55px; object-fit: contain; object-position: left center; margin-bottom: 13px; }
+h1 {
+  font: 400 clamp(3.3rem, 6.3vw, 6rem)/.84 Baskerville, "Palatino Linotype", Georgia, serif;
+  letter-spacing: -.077em;
+}
+.title-block p { margin-top: 19px; color: #f3d2b2; font-size: 1rem; line-height: 1.5; max-width: 255px; }
+.specimen { padding-top: 13px; border-top: 1px solid #c58e676e; }
+.specimen img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1.66;
+  object-fit: cover;
+  object-position: 50% 37%;
+  filter: grayscale(1) sepia(.28);
+  border: 1px solid #d2a27d;
+}
+.specimen figcaption { margin-top: 9px; color: #f1d5b9; font-size: .875rem; }
+
+.workspace { min-width: 0; padding: clamp(24px, 4vw, 63px); display: grid; align-content: center; gap: 32px; }
+h2 { font: 600 clamp(1.46rem, 2.45vw, 1.95rem)/1.05 Baskerville, "Palatino Linotype", Georgia, serif; letter-spacing: -.03em; }
+.section-hint { margin: 7px 0 13px; color: var(--ink-muted); line-height: 1.5; }
+.dropzone {
+  width: 100%;
+  min-height: 172px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 17px;
+  border: 1px dashed #9e7d68;
+  background: var(--paper);
+  color: inherit;
+}
+.dropzone:hover:not(:disabled), .dropzone.hovered { background: #e9ddcd; border-color: var(--maroon); }
+.dropzone img { max-width: 100%; max-height: 116px; object-fit: contain; }
+.dropzone strong, .filename { font-weight: 650; }
+.filename { max-width: 100%; overflow-wrap: anywhere; }
+.hint { color: var(--ink-muted); font-size: .875rem; line-height: 1.45; }
+.actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 12px; }
+.primary, .secondary { border-radius: 2px; padding: 9px 15px; font-weight: 650; min-height: 43px; }
+.primary { color: #fff0db; background: var(--maroon); border: 1px solid var(--maroon); }
+.primary:hover:not(:disabled) { background: #713731; }
+.primary:disabled { color: #67584b; background: #e5d9c9; border-color: #cdbdaa; }
+.secondary { color: var(--maroon); background: transparent; border: 1px solid #ad9884; }
+.secondary:hover:not(:disabled) { background: #e8dac9; }
+
+.results-panel { min-width: 0; }
+.comparison {
+  border-collapse: collapse;
+  width: 100%;
+  table-layout: fixed;
+  margin-top: 14px;
+  border-block: 1px solid #ad9682;
+  background: var(--paper);
+  text-align: left;
+}
+.comparison :is(th,td) { vertical-align: top; padding: 12px; overflow-wrap: anywhere; }
+.comparison thead th { background: #e6d7c3; font-size: .875rem; font-weight: 650; color: #4c3c31; }
+.comparison thead th:first-child { width: 29%; }
+.comparison tbody tr + tr { border-top: 1px solid var(--line); }
+.comparison tbody th { font-weight: 600; }
+.comparison tbody td { border-left: 1px solid #e2d5c4; }
+.model-name, .status, .iast-value, .devanagari { display: block; }
+.model-name { font-size: 1rem; }
+.status { margin-top: 4px; color: #5b6151; font-size: .875rem; font-weight: 400; line-height: 1.35; }
+.status.unavailable { color: #74523e; }
+.iast-value { min-height: 34px; font: 500 1.65rem/1.15 Baskerville, "Palatino Linotype", Georgia, serif; }
+.devanagari { min-height: 34px; font: 500 1.75rem/1.15 "Nirmala UI", "Noto Sans Devanagari", sans-serif; }
+.copy { display: inline-block; border: 0; background: none; color: var(--maroon); padding: 2px 0; font-size: .875rem; text-decoration: underline; text-underline-offset: 2px; }
+.error { color: #8e2526; margin: 7px 0; font-size: .925rem; line-height: 1.45; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (max-width: 760px) {
+  .studio { grid-template-columns: 1fr; }
+  .frame { grid-template-columns: minmax(0, 1fr) minmax(130px, .72fr); gap: 15px; align-items: end; }
+  .specimen { padding-top: 0; border-top: 0; }
+  .workspace { align-content: start; gap: 26px; }
+}
+@media (max-width: 420px) {
+  .frame, .workspace { padding: 18px; }
+  .frame { grid-template-columns: minmax(0, 1fr) minmax(100px, .62fr); }
+  .brand-glyph { width: 48px; height: 41px; margin-bottom: 9px; }
+  h1 { font-size: 2.9rem; }
+  .title-block p { margin-top: 12px; }
+  .specimen img { aspect-ratio: .95; }
+  .comparison :is(th,td) { padding: 9px 7px; }
+}

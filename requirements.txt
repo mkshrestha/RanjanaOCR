@@ -21,7 +21,7 @@ torch>=2.2.0
 # Pinned <5.0: transformers 5.x's new TokenizersBackend fails to load
 # microsoft/trocr-base-printed's tokenizer, incorrectly demanding
 # sentencepiece for what's actually a plain BPE (RoBERTa-style) tokenizer.
-transformers>=4.40.0,<5.0.0
+transformers>=4.48.0,<5.0.0
 accelerate>=0.30.0
 sentencepiece>=0.2.0  # not required on <5.0, but harmless to keep installed
 protobuf>=4.25.0

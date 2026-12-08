@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import sys
 import time
@@ -43,21 +44,38 @@ def main() -> None:
     parser.add_argument("--project-root", type=Path, default=PROJECT_ROOT)
     parser.add_argument("--labels-csv", default=None)
     parser.add_argument("--split-manifest", default=None)
-    parser.add_argument("--split", choices=("train", "validation", "test"), default="test")
+    parser.add_argument("--split", choices=("train", "validation", "test"))
     parser.add_argument("--start-line", type=int, default=0)
     parser.add_argument("--end-line", type=int, default=None)
-    parser.add_argument("--unit-types", nargs="+", default=["character"], choices=["character", "word", "unknown"])
+    parser.add_argument("--unit-types", nargs="+", default=None, choices=["character", "word", "unknown"])
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--max-length", type=int, default=None)
-    parser.add_argument("--num-beams", type=int, default=4)
-    parser.add_argument("--deskew", action="store_true", default=False)
-    parser.add_argument("--binarize", action="store_true", default=False)
-    parser.add_argument("--no-clahe", dest="clahe", action="store_false", default=True)
+    parser.add_argument("--num-beams", type=int)
+    parser.add_argument("--deskew", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--binarize", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--clahe", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--top-confusions", type=int, default=20)
     parser.add_argument("--output-dir", type=Path, default=None)
     args = parser.parse_args()
 
     root = args.project_root.resolve()
+    local_checkpoint = resolve_project_path(args.checkpoint, "", root)
+    run_path = local_checkpoint.parent / "run_config.json"
+    run = json.loads(run_path.read_text(encoding="utf-8")) if local_checkpoint.is_dir() and run_path.is_file() else {}
+    staged = run.get("stage") in {"characters", "words"}
+    if staged and args.split_manifest is None:
+        saved_split = local_checkpoint.parent / "split.csv"
+        if hashlib.sha256(saved_split.read_bytes()).hexdigest() != run["manifest_sha256"]:
+            raise ValueError(f"Saved split differs from the training manifest: {saved_split}")
+        args.split_manifest = str(saved_split)
+    args.split = args.split or ("validation" if staged else "test")
+    args.unit_types = args.unit_types or (run["unit_types"] if staged else ["character"])
+    args.num_beams = args.num_beams if args.num_beams is not None else (run.get("eval_num_beams", 1) if staged else 4)
+    preprocessing = run.get("preprocessing", {}) if staged else {}
+    for key, default in (("deskew", False), ("binarize", False), ("clahe", True)):
+        if getattr(args, key) is None:
+            setattr(args, key, preprocessing.get(key, default))
+    args.checkpoint = str(local_checkpoint) if local_checkpoint.is_dir() else args.checkpoint
     device = "cuda" if torch.cuda.is_available() else "cpu"
     processor, model = load_trocr(args.checkpoint, device)
     model.eval()
@@ -91,7 +109,7 @@ def main() -> None:
     loader = torch.utils.data.DataLoader(dataset, batch_size=args.batch_size, shuffle=False)
 
     all_preds: list[str] = []
-    all_refs: list[str] = []
+    all_refs = [label for _, label in rows]
     inference_seconds: list[float] = []
 
     with torch.no_grad():
@@ -105,13 +123,8 @@ def main() -> None:
                 torch.cuda.synchronize()
             elapsed = (time.perf_counter() - started) / len(pixel_values)
 
-            preds = processor.tokenizer.batch_decode(generated_ids, skip_special_tokens=True)
-            labels = batch["labels"].clone()
-            labels[labels == -100] = processor.tokenizer.pad_token_id
-            refs = processor.tokenizer.batch_decode(labels, skip_special_tokens=True)
-
+            preds = processor.tokenizer.batch_decode(generated_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
             all_preds.extend(preds)
-            all_refs.extend(refs)
             inference_seconds.extend([elapsed] * len(preds))
 
     metrics = calculate_metrics(all_refs, all_preds, normalization="NFC", strip_edges=True)
@@ -137,10 +150,13 @@ def main() -> None:
     confusions = character_error_counts(all_refs, all_preds, normalization="NFC", strip_edges=True)
     print(f"\nTop {args.top_confusions} confusion pairs (actual -> predicted):")
     for (ref, pred), count in confusions.most_common(args.top_confusions):
-        print(f"  {count:4d}x  {ref!r:12s} -> {pred!r}")
+        print(f"  {count:4d}x  {ref!a:12s} -> {pred!a}")
 
     ckpt_name = Path(args.checkpoint).resolve().name
-    default_out = root / "outputs" / "trocr" / "evaluations" / f"{ckpt_name}_{eval_tag}"
+    default_out = (
+        local_checkpoint.parent / "evaluation" if staged and eval_tag == "validation"
+        else root / "outputs" / "trocr" / "evaluations" / f"{ckpt_name}_{eval_tag}"
+    )
     out_dir = resolve_project_path(args.output_dir, default_out, root)
     out_dir.mkdir(parents=True, exist_ok=True)
 

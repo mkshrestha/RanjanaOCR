@@ -13,13 +13,37 @@ Fine-tunes [TrOCR](https://arxiv.org/abs/2109.10282) (ViT encoder + RoBERTa text
 | `evaluate.py` | Evaluates a checkpoint over a `labels.csv` slice or shared split, writing `metrics.json`, `predictions.csv`, and `character_confusions.json` for benchmarking. |
 | `evaluate_checkpoint.py` | Backward-compatible CLI alias forwarding to `evaluate.py`. |
 | `predict.py` | Standalone inference over `--image` files or `--input-dir`, saving predictions to `outputs/trocr/predictions/`. |
-| `requirements-trocr.txt` | TrOCR-specific Python dependencies (`transformers>=4.40.0,<5.0.0`). |
+| `requirements-trocr.txt` | TrOCR-specific Python dependencies (`transformers>=4.48.0,<5.0.0`). |
 
 ## Configuration
 
 Default settings live in `configs/trocr.json`. Every setting can be overridden via CLI flags or by passing `--config path/to/custom.json`.
 
-## Training Commands (Manual)
+## Match the completed CRNN runs
+
+Run from the same project folder and rendered dataset used for CRNN. The matched mode reads CRNN's saved `split.csv` for each stage and checks it against labels and render metadata. If running on another machine, copy both CRNN split files from the training machine or pass `--split-manifest` with the appropriate path. Use a fresh TrOCR output directory for each stage.
+
+```powershell
+python -m models.trocr.train --stage characters --epochs 50 --gradient-checkpointing --optim adafactor --output-dir outputs/trocr/stage1_characters
+python -m models.trocr.train --stage words --epochs 50 --gradient-checkpointing --optim adafactor --init-from outputs/trocr/stage1_characters/best --output-dir outputs/trocr/stage2_words
+```
+
+- Characters default to `outputs/crnn/stage1_characters/split.csv` with **16,831 training and 1,859 validation images** for the full render.
+- Words default to `outputs/crnn/stage2_words/split.csv` with **450,000 training and 50,000 validation images**. Each word's fonts and augmentations travel together.
+- Each stage trains for 50 epochs by default, logs loss and validation metrics in `training_log.jsonl`, and exports the lowest-validation-CER model and its processor under `best/`. The word stage starts a fresh optimizer. To continue an interrupted run, repeat its settings with `--resume-from-checkpoint auto` and omit `--init-from`.
+- Matched mode defaults to four images per device and four gradient accumulation steps, an effective batch of 16 on one GPU. Lower `--batch-size` and `--eval-batch-size` if GPU memory requires it, and adjust accumulation to keep the effective training batch consistent.
+- Both architectures use their own preprocessing and optimizers. TrOCR starts from `microsoft/trocr-base-printed` by default, so report this as a comparison of two training pipelines with identical Ranjana image assignments and epoch budgets.
+
+Evaluate the exported checkpoints on the validation rows copied from CRNN. The evaluator automatically loads the split and inference settings saved for each run.
+
+```powershell
+python -m models.trocr.evaluate --checkpoint outputs/trocr/stage1_characters/best --split validation
+python -m models.trocr.evaluate --checkpoint outputs/trocr/stage2_words/best --split validation
+```
+
+These are validation scores. An independent final score requires additional held-out data.
+
+## Legacy training commands
 
 ### Option A: Stage-Wise Slicing (`labels.csv` + per-class holdout)
 
@@ -45,7 +69,7 @@ python -m models.trocr.train \
     --epochs 8
 ```
 
-### Option B: Shared Split Manifest (Recommended for CRNN vs TrOCR Benchmarking)
+### Option B: Shared three-way split
 
 ```bash
 python -m models.trocr.train \

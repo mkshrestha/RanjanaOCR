@@ -9,8 +9,11 @@ optional shared split manifest `datasets/splits/shared_splits.csv`).
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+import hashlib
 import json
 import platform
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,7 +32,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from evaluation.metrics import calculate_metrics, char_error_rate  # noqa: E402
+from evaluation.metrics import calculate_metrics  # noqa: E402
 from models.trocr.dataset import (  # noqa: E402
     LabelCSVDataset,
     filter_by_unit_type,
@@ -41,6 +44,7 @@ from models.trocr.model import configure_model_for_generation, load_trocr  # noq
 from models.trocr.preprocessing import PreprocessConfig  # noqa: E402
 from utils.config import load_json_config  # noqa: E402
 from utils.paths import get_project_root, resolve_project_path  # noqa: E402
+from utils.text import normalize_text  # noqa: E402
 from utils.seed import set_seed  # noqa: E402
 
 PROJECT_ROOT = get_project_root(Path(__file__))
@@ -51,9 +55,10 @@ def build_compute_metrics(processor):
         pred_ids = eval_pred.predictions
         label_ids = eval_pred.label_ids
 
-        label_ids = np.where(label_ids != -100, label_ids, processor.tokenizer.pad_token_id)
-        pred_str = processor.tokenizer.batch_decode(pred_ids, skip_special_tokens=True)
-        label_str = processor.tokenizer.batch_decode(label_ids, skip_special_tokens=True)
+        label_ids = np.where(label_ids >= 0, label_ids, processor.tokenizer.pad_token_id)
+        pred_ids = np.where(pred_ids >= 0, pred_ids, processor.tokenizer.pad_token_id)
+        pred_str = processor.tokenizer.batch_decode(pred_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+        label_str = processor.tokenizer.batch_decode(label_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
 
         summary = calculate_metrics(label_str, pred_str, normalization="NFC", strip_edges=True)
         return {
@@ -99,7 +104,9 @@ def write_run_config(output_dir: Path, args, train_rows, val_rows, device: str) 
     info = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "config": args.config,
-        "pretrained": args.pretrained,
+        "pretrained": str(args.pretrained),
+        "stage": args.stage,
+        "manifest_sha256": args.manifest_sha256,
         "labels_csv": args.labels_csv,
         "split_manifest": args.split_manifest,
         "start_line": args.start_line,
@@ -160,9 +167,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--pretrained",
         default=cfg.get("pretrained", "microsoft/trocr-base-printed"),
-        help="HF hub checkpoint, or a local path to a previous stage's --output-dir.",
+        help="Initial Hugging Face model ID or local export directory.",
     )
     parser.add_argument("--labels-csv", default=None)
+    parser.add_argument("--metadata-csv", type=Path)
+    parser.add_argument("--stage", choices=("characters", "words"), help="Match a completed CRNN stage's image split")
+    parser.add_argument("--init-from", type=Path, help="Best TrOCR character export used to initialize word training")
     parser.add_argument(
         "--split-manifest",
         default=cfg.get("split_manifest", None),
@@ -178,11 +188,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--holdout-per-class", type=int, default=cfg.get("holdout_per_class", 1))
     parser.add_argument("--output-dir", default=None)
-    parser.add_argument("--epochs", type=int, default=cfg.get("epochs", 15))
-    parser.add_argument("--batch-size", type=int, default=cfg.get("batch_size", 32))
-    parser.add_argument("--eval-batch-size", type=int, default=cfg.get("eval_batch_size", 32))
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--eval-batch-size", type=int, default=None)
     parser.add_argument(
-        "--gradient-accumulation-steps", type=int, default=cfg.get("gradient_accumulation_steps", 1)
+        "--gradient-accumulation-steps", type=int, default=None
     )
     parser.add_argument(
         "--gradient-checkpointing", action="store_true", default=bool(cfg.get("gradient_checkpointing", False))
@@ -193,7 +203,7 @@ def parse_args() -> argparse.Namespace:
         choices=["adamw_torch", "adafactor", "adamw_bnb_8bit"],
     )
     parser.add_argument("--lr", type=float, default=cfg.get("learning_rate", 5e-5))
-    parser.add_argument("--max-target-length", type=int, default=cfg.get("max_target_length", 24))
+    parser.add_argument("--max-target-length", type=int, default=None)
     parser.add_argument("--warmup-ratio", type=float, default=cfg.get("warmup_ratio", 0.1))
     parser.add_argument("--weight-decay", type=float, default=cfg.get("weight_decay", 0.01))
     parser.add_argument("--seed", type=int, default=cfg.get("seed", 42))
@@ -210,7 +220,76 @@ def parse_args() -> argparse.Namespace:
         default=bool(cfg.get("dataloader_persistent_workers", True)),
     )
     parser.add_argument("--resume-from-checkpoint", default=None)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.init_from and args.stage != "words":
+        parser.error("--init-from requires --stage words")
+    args.epochs = args.epochs if args.epochs is not None else (50 if args.stage else cfg.get("epochs", 15))
+    args.batch_size = args.batch_size if args.batch_size is not None else (4 if args.stage else cfg.get("batch_size", 32))
+    args.eval_batch_size = args.eval_batch_size if args.eval_batch_size is not None else (4 if args.stage else cfg.get("eval_batch_size", 32))
+    args.gradient_accumulation_steps = (args.gradient_accumulation_steps if args.gradient_accumulation_steps is not None
+                                        else (4 if args.stage else cfg.get("gradient_accumulation_steps", 1)))
+    args.max_target_length = args.max_target_length if args.max_target_length is not None else (64 if args.stage else cfg.get("max_target_length", 24))
+    if min(args.epochs, args.batch_size, args.eval_batch_size, args.gradient_accumulation_steps, args.max_target_length) < 1:
+        parser.error("Epochs, batch sizes, accumulation, and target length must be positive")
+    return args
+
+
+def load_comparison_rows(args, root, manifest_path):
+    from models.crnn.data import load_samples, load_split_manifest
+
+    metadata = resolve_project_path(args.metadata_csv, "datasets/metadata/metadata.csv", root)
+    if not metadata.is_file():
+        raise FileNotFoundError(f"Render metadata is required to audit the split: {metadata}")
+    corpus = load_samples(Path(args.labels_csv), metadata)
+    prefix = "unit:C" if args.stage == "characters" else "unit:W"
+    samples = [sample for sample in corpus if sample.group_key.startswith(prefix)]
+    assignments = load_split_manifest(manifest_path, samples, character_holdout=args.stage == "characters")
+    rows = {"train": [], "validation": []}
+    for sample in samples:
+        split = assignments[sample.image_path]
+        if split not in rows:
+            raise ValueError("A matched stage requires a train/validation manifest")
+        rows[split].append((sample.image_path, sample.label))
+    if args.stage == "characters":
+        counts = Counter(sample.label for sample in samples)
+        validation = Counter(label for _, label in rows["validation"])
+        if validation != Counter({label: 1 for label, n in counts.items() if n > 1}):
+            raise ValueError("Character manifest must hold out one image per label with multiple samples")
+    else:
+        char_sources = {s.source_text for s in corpus if s.group_key.startswith("unit:C") and s.source_text}
+        if any(s.source_text in char_sources and assignments[s.image_path] != "train" for s in samples):
+            raise ValueError("A word in validation also occurred in the character corpus")
+        groups = {sample.group_key: assignments[sample.image_path] for sample in samples}
+        expected_train = min(max(round(len(groups) * 0.9), 1), len(groups) - 1)
+        if list(groups.values()).count("train") != expected_train:
+            raise ValueError("Word manifest must contain a 90/10 split of word groups")
+    return rows["train"], rows["validation"]
+
+
+def validate_targets(tokenizer, rows, max_length):
+    labels = sorted({label for _, label in rows})
+    for start in range(0, len(labels), 256):
+        references = labels[start:start + 256]
+        ids = tokenizer(references, truncation=False, verbose=False).input_ids
+        for label, tokens in zip(references, ids):
+            if len(tokens) > max_length:
+                raise ValueError(f"Target {label!r} needs {len(tokens)} tokens; increase --max-target-length")
+        decoded = tokenizer.batch_decode(ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+        for reference, actual in zip(references, decoded):
+            if normalize_text(actual, "NFC", True) != reference:
+                raise ValueError(f"Tokenizer cannot round-trip label {reference!r}: decoded {actual!r}")
+
+
+def resolve_resume(args, output_dir, root):
+    if args.resume_from_checkpoint == "auto":
+        checkpoint = get_last_checkpoint(str(output_dir)) if output_dir.is_dir() else None
+        return Path(checkpoint) if checkpoint else None
+    if args.resume_from_checkpoint:
+        path = resolve_project_path(args.resume_from_checkpoint, "", root)
+        if not path.is_dir():
+            raise FileNotFoundError(f"TrOCR resume checkpoint does not exist: {path}")
+        return path
+    return None
 
 
 def main() -> None:
@@ -222,9 +301,38 @@ def main() -> None:
     args.labels_csv = str(
         resolve_project_path(args.labels_csv, cfg.get("labels_csv", "datasets/annotations/labels.csv"), root)
     )
-    output_dir = resolve_project_path(
-        args.output_dir, cfg.get("output_dir", "outputs/trocr/checkpoints/default"), root
-    )
+    stage_name = {"characters": "stage1_characters", "words": "stage2_words"}.get(args.stage)
+    default_output = f"outputs/trocr/{stage_name}" if stage_name else cfg.get("output_dir", "outputs/trocr/checkpoints/default")
+    output_dir = resolve_project_path(args.output_dir, default_output, root)
+    resume_checkpoint = resolve_resume(args, output_dir, root)
+    args.manifest_sha256 = None
+    if stage_name:
+        manifest_path = resolve_project_path(args.split_manifest, f"outputs/crnn/{stage_name}/split.csv", root)
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Copy the CRNN {args.stage} split.csv to {manifest_path} or set --split-manifest")
+        if output_dir.is_dir() and any(output_dir.iterdir()) and resume_checkpoint is None:
+            raise FileExistsError(f"Choose a fresh output directory or resume the matched stage: {output_dir}")
+        args.split_manifest = str(manifest_path)
+        args.manifest_sha256 = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        args.unit_types = ["character" if args.stage == "characters" else "word"]
+        if resume_checkpoint:
+            if args.init_from:
+                raise ValueError("Use --resume-from-checkpoint to continue an existing stage without --init-from")
+            if resume_checkpoint.resolve().parent != output_dir.resolve():
+                raise ValueError("Matched resume requires the original stage output directory")
+            previous = load_json_config(output_dir / "run_config.json")
+            if (previous.get("stage"), previous.get("manifest_sha256")) != (args.stage, args.manifest_sha256):
+                raise ValueError("Cannot resume with a changed stage or split manifest")
+            args.pretrained = previous["pretrained"]
+        elif args.stage == "words":
+            if not args.init_from:
+                raise ValueError("The words stage requires --init-from pointing to the best TrOCR character export")
+            source = resolve_project_path(args.init_from, "", root)
+            if source.name != "best" or not (source / "config.json").is_file():
+                raise ValueError("--init-from must point to the completed character-stage best directory")
+            if load_json_config(source.parent / "run_config.json").get("stage") != "characters":
+                raise ValueError("--init-from must come from the matched TrOCR character stage")
+            args.pretrained = str(source)
 
     set_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -240,14 +348,10 @@ def main() -> None:
             f"({torch.cuda.get_device_properties(0).total_memory / (1024 ** 3):.1f} GB)"
         )
 
-    print(f"Loading processor + model from: {args.pretrained}")
-    processor, model = load_trocr(args.pretrained, device)
-    configure_model_for_generation(model, processor, args.max_target_length)
-
-    preprocess_cfg = PreprocessConfig(do_deskew=args.deskew, do_binarize=args.binarize, do_clahe=args.clahe)
-    print(f"Preprocessing: deskew={args.deskew} binarize={args.binarize} clahe={args.clahe}")
-
-    if args.split_manifest:
+    if stage_name:
+        train_rows, val_rows = load_comparison_rows(args, root, manifest_path)
+        print(f"Loaded exact CRNN {args.stage} split: {manifest_path}")
+    elif args.split_manifest:
         manifest_path = resolve_project_path(args.split_manifest, "datasets/splits/shared_splits.csv", root)
         train_rows = filter_by_unit_type(load_split_rows(manifest_path, "train"), tuple(args.unit_types))
         val_rows = filter_by_unit_type(load_split_rows(manifest_path, "validation"), tuple(args.unit_types))
@@ -261,15 +365,26 @@ def main() -> None:
         )
         train_rows, val_rows = stratified_holdout(rows, holdout_per_class=args.holdout_per_class, seed=args.seed)
 
-    print(
-        f"Train: {len(train_rows)} rows | Validation: {len(val_rows)} rows "
-        f"(holdout_per_class={args.holdout_per_class})"
-    )
+    print(f"Train: {len(train_rows):,} rows | Validation: {len(val_rows):,} rows")
     print(
         f"Batch size: {args.batch_size} | Gradient accumulation: {args.gradient_accumulation_steps} "
         f"| Effective batch size: {args.batch_size * args.gradient_accumulation_steps}"
     )
     print(f"Optimizer: {args.optim} | LR: {args.lr} | Epochs: {args.epochs}")
+
+    if not train_rows or not val_rows:
+        raise ValueError("Both train and validation must contain images")
+    preprocess_cfg = PreprocessConfig(do_deskew=args.deskew, do_binarize=args.binarize, do_clahe=args.clahe)
+    print(f"Preprocessing: deskew={args.deskew} binarize={args.binarize} clahe={args.clahe}")
+    model_source = str(resume_checkpoint) if resume_checkpoint and stage_name else args.pretrained
+    print(f"Loading processor + model from: {model_source}")
+    processor, model = load_trocr(model_source, device)
+    generation_length = args.max_target_length + int(bool(stage_name))
+    configure_model_for_generation(model, processor, generation_length)
+    model.generation_config.num_beams = args.eval_num_beams
+    model.generation_config.early_stopping = args.eval_num_beams > 1
+    if stage_name:
+        validate_targets(processor.tokenizer, train_rows + val_rows, args.max_target_length)
 
     common_kwargs = dict(
         project_root=root,
@@ -281,22 +396,11 @@ def main() -> None:
     eval_dataset = LabelCSVDataset(samples=val_rows, **common_kwargs)
 
     output_dir.mkdir(parents=True, exist_ok=True)
+    if stage_name and not resume_checkpoint:
+        shutil.copyfile(manifest_path, output_dir / "split.csv")
     write_run_config(output_dir, args, train_rows, val_rows, device)
     log_path = output_dir / "training_log.jsonl"
     print(f"Detailed per-step/per-eval log: {log_path}")
-
-    resume_checkpoint = None
-    if args.resume_from_checkpoint == "auto":
-        resume_checkpoint = get_last_checkpoint(str(output_dir))
-        if resume_checkpoint is None:
-            print(f"--resume-from-checkpoint auto: no checkpoint found in {output_dir}, starting fresh.")
-        else:
-            print(f"--resume-from-checkpoint auto: resuming from {resume_checkpoint}")
-    elif args.resume_from_checkpoint:
-        resume_checkpoint = args.resume_from_checkpoint
-        if not Path(resume_checkpoint).is_dir():
-            raise ValueError(f"--resume-from-checkpoint path does not exist: {resume_checkpoint}")
-        print(f"Resuming from explicit checkpoint: {resume_checkpoint}")
 
     training_args = Seq2SeqTrainingArguments(
         output_dir=str(output_dir),
@@ -311,7 +415,7 @@ def main() -> None:
         weight_decay=args.weight_decay,
         fp16=args.fp16,
         predict_with_generate=True,
-        generation_max_length=args.max_target_length,
+        generation_max_length=generation_length,
         generation_num_beams=args.eval_num_beams,
         eval_strategy="epoch",
         save_strategy="epoch",
@@ -324,6 +428,7 @@ def main() -> None:
         report_to=["none"],
         seed=args.seed,
         dataloader_num_workers=args.dataloader_num_workers,
+        dataloader_pin_memory=(device == "cuda"),
         dataloader_persistent_workers=(args.dataloader_persistent_workers and args.dataloader_num_workers > 0),
     )
 
@@ -332,17 +437,18 @@ def main() -> None:
         args=training_args,
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
-        tokenizer=processor.tokenizer,
+        processing_class=processor,
         data_collator=default_data_collator,
         compute_metrics=build_compute_metrics(processor),
         callbacks=[JsonlLoggingCallback(log_path)],
     )
 
-    trainer.train(resume_from_checkpoint=resume_checkpoint)
+    trainer.train(resume_from_checkpoint=str(resume_checkpoint) if resume_checkpoint else None)
 
-    print("Saving final model + processor...")
-    trainer.save_model(str(output_dir / "final"))
-    processor.save_pretrained(str(output_dir / "final"))
+    export = output_dir / ("best" if stage_name else "final")
+    print(f"Saving best validation-CER model + processor to {export}")
+    trainer.save_model(str(export))
+    processor.save_pretrained(str(export))
 
     metrics = trainer.evaluate(eval_dataset)
     print("Final validation metrics:", metrics)

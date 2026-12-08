@@ -177,7 +177,11 @@ The two-stage commands create their own split manifests from the rendered data. 
 python -m models.crnn.train --config configs/crnn.json --output-dir outputs/crnn/checkpoints/exp_01
 ```
 
-**TrOCR (using shared split manifest for fair comparison):**
+**TrOCR matched to the two-stage CRNN runs**
+
+Use the [matched TrOCR commands](models/trocr/README.md#match-the-completed-crnn-runs) to train on exactly the same image assignments, with the character checkpoint initializing word fine-tuning.
+
+**TrOCR using the shared three-way split:**
 ```bash
 python -m models.trocr.train \
     --config configs/trocr.json \
