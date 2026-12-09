@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from copy import deepcopy
 from pathlib import Path
+import unicodedata
 
 import torch
-from transformers import TrOCRProcessor, VisionEncoderDecoderModel
+from transformers import AddedToken, TrOCRProcessor, VisionEncoderDecoderModel
 
 
 IAST_TOKENS = ("ś", "ḍ", "ḥ", "ḷ", "ḹ", "ṁ", "ṃ", "ṅ", "ṇ", "ṛ", "ṝ", "ṣ", "ṭ")
@@ -22,20 +25,62 @@ def validate_decoder_vocabulary(model: VisionEncoderDecoderModel, tokenizer) -> 
         raise ValueError("TrOCR tokenizer size does not match the decoder vocabulary")
 
 
+def select_iast_tokens(tokenizer, train_rows, min_count: int) -> dict[str, list[int]]:
+    """Select safe Latin letter units using only training-label frequencies."""
+    counts = Counter()
+    for _, label in train_rows:
+        units = []
+        for char in unicodedata.normalize("NFC", label):
+            if units and unicodedata.combining(char):
+                units[-1] += char
+            else:
+                units.append(char)
+        counts.update(units)
+
+    candidates = dict.fromkeys(IAST_TOKENS)
+    for unit, count in sorted(counts.items()):
+        if count >= min_count and not unit.isascii() and unicodedata.name(unit[0], "").startswith("LATIN "):
+            candidates[unit] = None
+
+    pieces = {}
+    vocab = tokenizer.get_vocab()
+    for unit in candidates:
+        if unit not in vocab:
+            ids = tokenizer.encode(unit, add_special_tokens=False)
+            if len(ids) > 1 and tokenizer.decode(ids, clean_up_tokenization_spaces=False) == unit:
+                pieces[unit] = ids
+
+    # Test the actual byte-level decoder before changing the training tokenizer.
+    probe = deepcopy(tokenizer)
+    probe.add_tokens([AddedToken(unit, normalized=False) for unit in pieces])
+    safe = {}
+    for unit, ids in pieces.items():
+        new_ids = probe.encode(unit, add_special_tokens=False)
+        if len(new_ids) == 1 and probe.decode(new_ids, clean_up_tokenization_spaces=False) == unit:
+            safe[unit] = ids
+    skipped = pieces.keys() - safe.keys()
+    if skipped:
+        print(f"Skipped IAST candidates that failed single-token decoding: {ascii(sorted(skipped))}")
+    return safe
+
+
 @torch.no_grad()
-def extend_iast_vocabulary(model: VisionEncoderDecoderModel, tokenizer) -> list[str]:
+def extend_iast_vocabulary(
+    model: VisionEncoderDecoderModel, tokenizer, train_rows=(), min_count: int = 20
+) -> list[str]:
     """Append IAST letters and initialize their weights from their old token pieces."""
     validate_decoder_vocabulary(model, tokenizer)
-    vocab = tokenizer.get_vocab()
-    tokens = [token for token in IAST_TOKENS if token not in vocab]
-    if not tokens:
+    pieces = select_iast_tokens(tokenizer, train_rows, min_count)
+    if not pieces:
         return []
-    fallback_ids = [tokenizer.encode(token, add_special_tokens=False) for token in tokens]
-    if tokenizer.add_tokens(tokens) != len(tokens):
+    if tokenizer.add_tokens([AddedToken(unit, normalized=False) for unit in pieces]) != len(pieces):
         raise ValueError("Could not add the requested IAST tokens")
 
     decoder = model.decoder
+    old_scale = getattr(decoder.get_input_embeddings(), "embed_scale", 1.0)
     decoder.resize_token_embeddings(len(tokenizer), mean_resizing=False)
+    if getattr(decoder.get_input_embeddings(), "embed_scale", 1.0) != old_scale:
+        raise RuntimeError("Resizing the TrOCR embeddings changed their scale")
     # A tied decoder uses the same weights for token inputs and output logits.
     input_weights = decoder.get_input_embeddings().weight
     output_weights = decoder.get_output_embeddings().weight
@@ -43,12 +88,12 @@ def extend_iast_vocabulary(model: VisionEncoderDecoderModel, tokenizer) -> list[
     if output_weights is not input_weights:
         weights_to_initialize.append(output_weights)
     for weights in weights_to_initialize:
-        for token, piece_ids in zip(tokens, fallback_ids):
+        for token, piece_ids in pieces.items():
             weights[tokenizer.convert_tokens_to_ids(token)].copy_(weights[piece_ids].mean(dim=0))
 
     model.config.vocab_size = len(tokenizer)
     validate_decoder_vocabulary(model, tokenizer)
-    return tokens
+    return list(pieces)
 
 
 def configure_model_for_generation(

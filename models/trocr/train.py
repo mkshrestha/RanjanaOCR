@@ -113,6 +113,8 @@ def write_run_config(output_dir: Path, args, train_rows, val_rows, device: str) 
         "stage": args.stage,
         "extend_iast_vocab": args.extend_iast_vocab,
         "added_iast_tokens": args.added_iast_tokens,
+        "iast_token_ids": args.iast_token_ids,
+        "min_token_count": args.min_token_count,
         "manifest_sha256": args.manifest_sha256,
         "labels_csv": args.labels_csv,
         "split_manifest": args.split_manifest,
@@ -183,7 +185,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--extend-iast-vocab",
         action="store_true",
-        help="Append 13 IAST letter tokens when initializing the word stage",
+        help="Extend the IAST tokenizer when initializing either matched stage",
     )
     parser.add_argument(
         "--split-manifest",
@@ -231,12 +233,15 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         default=bool(cfg.get("dataloader_persistent_workers", True)),
     )
+    parser.add_argument("--min-token-count", type=int, default=20, help="Minimum training-label occurrences for discovered IAST tokens")
     parser.add_argument("--resume-from-checkpoint", default=None)
     args = parser.parse_args()
     if args.init_from and args.stage != "words":
         parser.error("--init-from requires --stage words")
-    if args.extend_iast_vocab and args.stage != "words":
-        parser.error("--extend-iast-vocab requires --stage words")
+    if args.extend_iast_vocab and not args.stage:
+        parser.error("--extend-iast-vocab requires --stage characters or --stage words")
+    if args.min_token_count < 1:
+        parser.error("--min-token-count must be positive")
     args.epochs = args.epochs if args.epochs is not None else (50 if args.stage else cfg.get("epochs", 15))
     args.batch_size = args.batch_size if args.batch_size is not None else (4 if args.stage else cfg.get("batch_size", 32))
     args.eval_batch_size = args.eval_batch_size if args.eval_batch_size is not None else (4 if args.stage else cfg.get("eval_batch_size", 32))
@@ -321,6 +326,7 @@ def main() -> None:
     resume_checkpoint = resolve_resume(args, output_dir, root)
     args.manifest_sha256 = None
     args.added_iast_tokens = []
+    args.iast_token_ids = {}
     if stage_name:
         manifest_path = resolve_project_path(args.split_manifest, f"outputs/crnn/{stage_name}/split.csv", root)
         if not manifest_path.is_file():
@@ -342,6 +348,8 @@ def main() -> None:
                 raise ValueError("Start a fresh word run to extend the tokenizer of an existing run")
             args.extend_iast_vocab = previous.get("extend_iast_vocab", False)
             args.added_iast_tokens = previous.get("added_iast_tokens", [])
+            args.iast_token_ids = previous.get("iast_token_ids", {})
+            args.min_token_count = previous.get("min_token_count", 20)
             args.pretrained = previous["pretrained"]
         elif args.stage == "words":
             if not args.init_from:
@@ -404,7 +412,16 @@ def main() -> None:
             if not set(args.added_iast_tokens).issubset(processor.tokenizer.get_added_vocab()):
                 raise ValueError("Resume checkpoint is missing the saved IAST token extension")
         else:
-            args.added_iast_tokens = extend_iast_vocabulary(model, processor.tokenizer)
+            args.added_iast_tokens = extend_iast_vocabulary(
+                model, processor.tokenizer, train_rows, args.min_token_count
+            )
+        token_ids = {
+            token: idx for token, idx in processor.tokenizer.get_added_vocab().items()
+            if token not in processor.tokenizer.all_special_tokens
+        }
+        if args.iast_token_ids and token_ids != args.iast_token_ids:
+            raise ValueError("Resume checkpoint has different IAST token IDs")
+        args.iast_token_ids = token_ids
         print(f"IAST tokens added for this run ({len(args.added_iast_tokens)}): {', '.join(args.added_iast_tokens)}")
     generation_length = args.max_target_length + int(bool(stage_name))
     configure_model_for_generation(model, processor, generation_length)
