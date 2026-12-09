@@ -43,6 +43,18 @@ python -m models.trocr.evaluate --checkpoint outputs/trocr/stage2_words/best --s
 
 These are validation scores. An independent final score requires additional held-out data.
 
+## Word training with IAST vocabulary extension
+
+Use a fresh word-stage output folder and initialize from our own character-stage best export.
+
+```powershell
+python -m models.trocr.train --stage words --extend-iast-vocab --gradient-checkpointing --optim adafactor --init-from outputs/trocr/stage1_characters/best --output-dir outputs/trocr/stage2_words_iast
+```
+
+This adds 13 regular IAST tokens using the same letter list as Friend B's tokenizer: `ś ḍ ḥ ḷ ḹ ṁ ṃ ṅ ṇ ṛ ṝ ṣ ṭ`. Existing token IDs and their weights are retained. New decoder entries start from the mean of the old pieces for each letter. The trainer checks all target labels for round-trip decoding, records the extension in `run_config.json`, and saves the tokenizer with the model in checkpoints and `best/`.
+
+To resume, use the same run directory and settings, omit `--init-from`, and add `--resume-from-checkpoint auto`. The saved checkpoint supplies the tokenizer and resized decoder. To compare with the original tokenizer, use the same Stage 1 export, training budget, split and decoding settings in a separate run without `--extend-iast-vocab`.
+
 ## Legacy training commands
 
 ### Option A: Stage-Wise Slicing (`labels.csv` + per-class holdout)

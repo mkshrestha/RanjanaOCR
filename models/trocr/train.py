@@ -40,7 +40,12 @@ from models.trocr.dataset import (  # noqa: E402
     load_split_rows,
     stratified_holdout,
 )
-from models.trocr.model import configure_model_for_generation, load_trocr  # noqa: E402
+from models.trocr.model import (  # noqa: E402
+    configure_model_for_generation,
+    extend_iast_vocabulary,
+    load_trocr,
+    validate_decoder_vocabulary,
+)
 from models.trocr.preprocessing import PreprocessConfig  # noqa: E402
 from utils.config import load_json_config  # noqa: E402
 from utils.paths import get_project_root, resolve_project_path  # noqa: E402
@@ -106,6 +111,8 @@ def write_run_config(output_dir: Path, args, train_rows, val_rows, device: str) 
         "config": args.config,
         "pretrained": str(args.pretrained),
         "stage": args.stage,
+        "extend_iast_vocab": args.extend_iast_vocab,
+        "added_iast_tokens": args.added_iast_tokens,
         "manifest_sha256": args.manifest_sha256,
         "labels_csv": args.labels_csv,
         "split_manifest": args.split_manifest,
@@ -146,7 +153,7 @@ def write_run_config(output_dir: Path, args, train_rows, val_rows, device: str) 
         "output_dir": str(output_dir),
     }
     with open(output_dir / "run_config.json", "w", encoding="utf-8") as f:
-        json.dump(info, f, indent=2)
+        json.dump(info, f, indent=2, ensure_ascii=False)
     print(f"Wrote run config to {output_dir / 'run_config.json'}")
 
 
@@ -173,6 +180,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--metadata-csv", type=Path)
     parser.add_argument("--stage", choices=("characters", "words"), help="Match a completed CRNN stage's image split")
     parser.add_argument("--init-from", type=Path, help="Best TrOCR character export used to initialize word training")
+    parser.add_argument(
+        "--extend-iast-vocab",
+        action="store_true",
+        help="Append 13 IAST letter tokens when initializing the word stage",
+    )
     parser.add_argument(
         "--split-manifest",
         default=cfg.get("split_manifest", None),
@@ -223,6 +235,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.init_from and args.stage != "words":
         parser.error("--init-from requires --stage words")
+    if args.extend_iast_vocab and args.stage != "words":
+        parser.error("--extend-iast-vocab requires --stage words")
     args.epochs = args.epochs if args.epochs is not None else (50 if args.stage else cfg.get("epochs", 15))
     args.batch_size = args.batch_size if args.batch_size is not None else (4 if args.stage else cfg.get("batch_size", 32))
     args.eval_batch_size = args.eval_batch_size if args.eval_batch_size is not None else (4 if args.stage else cfg.get("eval_batch_size", 32))
@@ -306,6 +320,7 @@ def main() -> None:
     output_dir = resolve_project_path(args.output_dir, default_output, root)
     resume_checkpoint = resolve_resume(args, output_dir, root)
     args.manifest_sha256 = None
+    args.added_iast_tokens = []
     if stage_name:
         manifest_path = resolve_project_path(args.split_manifest, f"outputs/crnn/{stage_name}/split.csv", root)
         if not manifest_path.is_file():
@@ -323,6 +338,10 @@ def main() -> None:
             previous = load_json_config(output_dir / "run_config.json")
             if (previous.get("stage"), previous.get("manifest_sha256")) != (args.stage, args.manifest_sha256):
                 raise ValueError("Cannot resume with a changed stage or split manifest")
+            if args.extend_iast_vocab and not previous.get("extend_iast_vocab", False):
+                raise ValueError("Start a fresh word run to extend the tokenizer of an existing run")
+            args.extend_iast_vocab = previous.get("extend_iast_vocab", False)
+            args.added_iast_tokens = previous.get("added_iast_tokens", [])
             args.pretrained = previous["pretrained"]
         elif args.stage == "words":
             if not args.init_from:
@@ -379,6 +398,14 @@ def main() -> None:
     model_source = str(resume_checkpoint) if resume_checkpoint and stage_name else args.pretrained
     print(f"Loading processor + model from: {model_source}")
     processor, model = load_trocr(model_source, device)
+    if args.extend_iast_vocab:
+        if resume_checkpoint:
+            validate_decoder_vocabulary(model, processor.tokenizer)
+            if not set(args.added_iast_tokens).issubset(processor.tokenizer.get_added_vocab()):
+                raise ValueError("Resume checkpoint is missing the saved IAST token extension")
+        else:
+            args.added_iast_tokens = extend_iast_vocabulary(model, processor.tokenizer)
+        print(f"IAST tokens added for this run ({len(args.added_iast_tokens)}): {', '.join(args.added_iast_tokens)}")
     generation_length = args.max_target_length + int(bool(stage_name))
     configure_model_for_generation(model, processor, generation_length)
     model.generation_config.num_beams = args.eval_num_beams
