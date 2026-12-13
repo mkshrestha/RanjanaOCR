@@ -1,0 +1,8 @@
+{"event": "train_begin", "timestamp": "2026-12-13T18:09:13.966662+00:00"}
+{"event": "train_step", "epoch": 0.0008888888888888889, "global_step": 25, "loss": 7.1859, "grad_norm": 12.475032806396484, "learning_rate": 4.222222222222222e-05, "timestamp": "2026-12-13T18:10:06.862241+00:00"}
+{"event": "train_step", "epoch": 0.0017777777777777779, "global_step": 50, "loss": 3.5081, "grad_norm": 11.728182792663574, "learning_rate": 2.8333333333333335e-05, "timestamp": "2026-12-13T18:10:45.032610+00:00"}
+{"event": "train_step", "epoch": 0.0026666666666666666, "global_step": 75, "loss": 2.8921, "grad_norm": 8.757570266723633, "learning_rate": 1.4444444444444444e-05, "timestamp": "2026-12-13T18:11:22.811887+00:00"}
+{"event": "train_step", "epoch": 0.0035555555555555557, "global_step": 100, "loss": 2.6542, "grad_norm": 8.981693267822266, "learning_rate": 5.555555555555556e-07, "timestamp": "2026-12-13T18:11:58.856713+00:00"}
+{"event": "train_step", "epoch": 0.0035555555555555557, "global_step": 100, "train_runtime": 164.8931, "train_samples_per_second": 9.703, "train_steps_per_second": 0.606, "total_flos": 1.1972563055935488e+18, "train_loss": 4.060071792602539, "timestamp": "2026-12-13T18:11:58.858216+00:00"}
+{"event": "train_end", "final_global_step": 100, "timestamp": "2026-12-13T18:11:58.859221+00:00"}
+{"event": "eval", "epoch": 0.0035555555555555557, "global_step": 100, "eval_loss": 3.136676549911499, "eval_cer": 0.6561401163940226, "eval_wer": 1.0, "eval_exact_match": 0.0, "eval_runtime": 43.7548, "eval_samples_per_second": 11.702, "eval_steps_per_second": 0.731, "timestamp": "2026-12-13T18:12:42.615988+00:00"}

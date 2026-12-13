@@ -1,0 +1,20 @@
+Device: cuda | fp16: True
+GPU: NVIDIA GeForce RTX 3060 Laptop GPU (6.0 GB)
+Loaded exact CRNN words split: C:\Users\DELL\Desktop\mkocr\RanjanaOCR\outputs\crnn\stage2_words\split.csv
+Train: 450,000 rows | Validation: 50,000 rows
+Batch size: 4 | Gradient accumulation: 4 | Effective batch size: 16
+Optimizer: adafactor | LR: 5e-05 | Epochs: 50
+Preprocessing: deskew=False binarize=False clahe=True
+Loading processor + model from: C:\Users\DELL\Desktop\mkocr\RanjanaOCR\outputs\trocr\stage1_characters_iast\best
+Using a slow image processor as `use_fast` is unset and a slow processor was saved with this model. `use_fast=True` will be the default behavior in v4.52, even if the model was saved with a slow processor. This will result in minor differences in outputs. You'll still be able to use a slow processor with `use_fast=False`.
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "C:\Users\DELL\Desktop\mkocr\RanjanaOCR\models\trocr\train.py", line 544, in <module>
+    main()
+  File "C:\Users\DELL\Desktop\mkocr\RanjanaOCR\models\trocr\train.py", line 443, in main
+    print(f"IAST tokens added for this run ({len(args.added_iast_tokens)}): {', '.join(args.added_iast_tokens)}")
+  File "C:\Users\DELL\AppData\Local\Programs\Python\Python312\Lib\encodings\cp1252.py", line 19, in encode
+    return codecs.charmap_encode(input,self.errors,encoding_table)[0]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'charmap' codec can't encode character '\u0310' in position 37: character maps to <undefined>
