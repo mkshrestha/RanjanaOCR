@@ -140,6 +140,7 @@ class LabelCSVDataset(Dataset):
         processor,
         preprocess_cfg: PreprocessConfig = PreprocessConfig(),
         max_target_length: int = 24,
+        dynamic_padding: bool = False,
     ):
         if not samples:
             raise ValueError("LabelCSVDataset got an empty sample list.")
@@ -148,6 +149,7 @@ class LabelCSVDataset(Dataset):
         self.processor = processor
         self.preprocess_cfg = preprocess_cfg
         self.max_target_length = max_target_length
+        self.dynamic_padding = dynamic_padding
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -162,7 +164,7 @@ class LabelCSVDataset(Dataset):
 
         tokenized = self.processor.tokenizer(
             label,
-            padding="max_length",
+            padding=False if self.dynamic_padding else "max_length",
             max_length=self.max_target_length,
             truncation=True,
         )
@@ -175,6 +177,15 @@ class LabelCSVDataset(Dataset):
             "pixel_values": pixel_values,
             "labels": torch.tensor(labels, dtype=torch.long),
         }
+
+
+def collate_dynamic_targets(samples: list[dict]) -> dict:
+    return {
+        "pixel_values": torch.stack([sample["pixel_values"] for sample in samples]),
+        "labels": torch.nn.utils.rnn.pad_sequence(
+            [sample["labels"] for sample in samples], batch_first=True, padding_value=-100
+        ),
+    }
 
 
 if __name__ == "__main__":

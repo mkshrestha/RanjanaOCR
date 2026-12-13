@@ -113,7 +113,7 @@ def main() -> None:
     inference_seconds: list[float] = []
 
     with torch.no_grad():
-        for batch in loader:
+        for batch_number, batch in enumerate(loader, 1):
             pixel_values = batch["pixel_values"].to(device)
             if device == "cuda":
                 torch.cuda.synchronize()
@@ -126,6 +126,8 @@ def main() -> None:
             preds = processor.tokenizer.batch_decode(generated_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
             all_preds.extend(preds)
             inference_seconds.extend([elapsed] * len(preds))
+            if batch_number % 100 == 0 or batch_number == len(loader):
+                print(f"Evaluated {len(all_preds):,}/{len(rows):,} images", flush=True)
 
     metrics = calculate_metrics(all_refs, all_preds, normalization="NFC", strip_edges=True)
     metrics.update(

@@ -35,6 +35,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 from evaluation.metrics import calculate_metrics  # noqa: E402
 from models.trocr.dataset import (  # noqa: E402
     LabelCSVDataset,
+    collate_dynamic_targets,
     filter_by_unit_type,
     load_label_rows,
     load_split_rows,
@@ -134,6 +135,8 @@ def write_run_config(output_dir: Path, args, train_rows, val_rows, device: str) 
         "optimizer": args.optim,
         "learning_rate": args.lr,
         "max_target_length": args.max_target_length,
+        "dynamic_padding": args.dynamic_padding,
+        "benchmark_steps": args.benchmark_steps,
         "warmup_ratio": args.warmup_ratio,
         "weight_decay": args.weight_decay,
         "fp16": args.fp16,
@@ -234,8 +237,14 @@ def parse_args() -> argparse.Namespace:
         default=bool(cfg.get("dataloader_persistent_workers", True)),
     )
     parser.add_argument("--min-token-count", type=int, default=20, help="Minimum training-label occurrences for discovered IAST tokens")
+    parser.add_argument("--dynamic-padding", action="store_true", help="Pad labels to the longest target in each batch")
+    parser.add_argument("--benchmark-steps", type=int, help="Run this many optimizer steps without evaluation or checkpoint saves")
     parser.add_argument("--resume-from-checkpoint", default=None)
     args = parser.parse_args()
+    if args.benchmark_steps is not None and (
+        args.benchmark_steps < 1 or not args.stage or not args.output_dir or args.resume_from_checkpoint
+    ):
+        parser.error("--benchmark-steps requires a positive count, --stage, a fresh --output-dir, and no resume")
     if args.init_from and args.stage != "words":
         parser.error("--init-from requires --stage words")
     if args.extend_iast_vocab and not args.stage:
@@ -350,6 +359,9 @@ def main() -> None:
             args.added_iast_tokens = previous.get("added_iast_tokens", [])
             args.iast_token_ids = previous.get("iast_token_ids", {})
             args.min_token_count = previous.get("min_token_count", 20)
+            if args.dynamic_padding and not previous.get("dynamic_padding", False):
+                raise ValueError("Start a new run to change target padding")
+            args.dynamic_padding = previous.get("dynamic_padding", False)
             args.pretrained = previous["pretrained"]
         elif args.stage == "words":
             if not args.init_from:
@@ -436,7 +448,7 @@ def main() -> None:
         preprocess_cfg=preprocess_cfg,
         max_target_length=args.max_target_length,
     )
-    train_dataset = LabelCSVDataset(samples=train_rows, **common_kwargs)
+    train_dataset = LabelCSVDataset(samples=train_rows, dynamic_padding=args.dynamic_padding, **common_kwargs)
     eval_dataset = LabelCSVDataset(samples=val_rows, **common_kwargs)
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -455,18 +467,19 @@ def main() -> None:
         optim=args.optim,
         learning_rate=args.lr,
         num_train_epochs=args.epochs,
+        max_steps=args.benchmark_steps or -1,
         warmup_ratio=args.warmup_ratio,
         weight_decay=args.weight_decay,
         fp16=args.fp16,
         predict_with_generate=True,
         generation_max_length=generation_length,
         generation_num_beams=args.eval_num_beams,
-        eval_strategy="epoch",
-        save_strategy="epoch",
+        eval_strategy="no" if args.benchmark_steps else "epoch",
+        save_strategy="no" if args.benchmark_steps else "epoch",
         logging_strategy="steps",
         logging_steps=25,
         save_total_limit=3,
-        load_best_model_at_end=True,
+        load_best_model_at_end=not args.benchmark_steps,
         metric_for_best_model="cer",
         greater_is_better=False,
         report_to=["none"],
@@ -482,12 +495,22 @@ def main() -> None:
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         processing_class=processor,
-        data_collator=default_data_collator,
+        data_collator=collate_dynamic_targets if args.dynamic_padding else default_data_collator,
         compute_metrics=build_compute_metrics(processor),
         callbacks=[JsonlLoggingCallback(log_path)],
     )
 
-    trainer.train(resume_from_checkpoint=str(resume_checkpoint) if resume_checkpoint else None)
+    if args.benchmark_steps and device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+    result = trainer.train(resume_from_checkpoint=str(resume_checkpoint) if resume_checkpoint else None)
+    if args.benchmark_steps:
+        metrics = dict(result.metrics)
+        if device == "cuda":
+            metrics["peak_allocated_mib"] = round(torch.cuda.max_memory_allocated() / 1024**2, 1)
+        print("Benchmark metrics:", metrics)
+        with (output_dir / "benchmark_metrics.json").open("w", encoding="utf-8") as stream:
+            json.dump(metrics, stream, indent=2)
+        return
 
     export = output_dir / ("best" if stage_name else "final")
     print(f"Saving best validation-CER model + processor to {export}")
