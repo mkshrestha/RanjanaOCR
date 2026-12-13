@@ -13,6 +13,7 @@ from collections import Counter
 import hashlib
 import json
 import platform
+import random
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -137,6 +138,7 @@ def write_run_config(output_dir: Path, args, train_rows, val_rows, device: str) 
         "max_target_length": args.max_target_length,
         "dynamic_padding": args.dynamic_padding,
         "benchmark_steps": args.benchmark_steps,
+        "benchmark_eval_samples": args.benchmark_eval_samples,
         "warmup_ratio": args.warmup_ratio,
         "weight_decay": args.weight_decay,
         "fp16": args.fp16,
@@ -212,7 +214,7 @@ def parse_args() -> argparse.Namespace:
         "--gradient-accumulation-steps", type=int, default=None
     )
     parser.add_argument(
-        "--gradient-checkpointing", action="store_true", default=bool(cfg.get("gradient_checkpointing", False))
+        "--gradient-checkpointing", action=argparse.BooleanOptionalAction, default=bool(cfg.get("gradient_checkpointing", False))
     )
     parser.add_argument(
         "--optim",
@@ -238,9 +240,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--min-token-count", type=int, default=20, help="Minimum training-label occurrences for discovered IAST tokens")
     parser.add_argument("--dynamic-padding", action="store_true", help="Pad labels to the longest target in each batch")
-    parser.add_argument("--benchmark-steps", type=int, help="Run this many optimizer steps without evaluation or checkpoint saves")
+    parser.add_argument("--benchmark-steps", type=int, help="Short run without checkpoint saves")
+    parser.add_argument("--benchmark-eval-samples", type=int, default=0,
+                        help="Evaluate a seeded validation subset after the benchmark")
     parser.add_argument("--resume-from-checkpoint", default=None)
     args = parser.parse_args()
+    if args.benchmark_eval_samples < 0 or (args.benchmark_eval_samples and not args.benchmark_steps):
+        parser.error("--benchmark-eval-samples requires --benchmark-steps and a nonnegative size")
     if args.benchmark_steps is not None and (
         args.benchmark_steps < 1 or not args.stage or not args.output_dir or args.resume_from_checkpoint
     ):
@@ -449,10 +455,14 @@ def main() -> None:
         max_target_length=args.max_target_length,
     )
     train_dataset = LabelCSVDataset(samples=train_rows, dynamic_padding=args.dynamic_padding, **common_kwargs)
-    eval_dataset = LabelCSVDataset(samples=val_rows, **common_kwargs)
+    eval_rows = val_rows
+    if args.benchmark_eval_samples:
+        eval_rows = random.Random(args.seed).sample(val_rows, args.benchmark_eval_samples)
+        print(f"Benchmark validation subset: {len(eval_rows)} images")
+    eval_dataset = LabelCSVDataset(samples=eval_rows, **common_kwargs)
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    if stage_name and not resume_checkpoint:
+    if stage_name and not resume_checkpoint and not args.benchmark_steps:
         shutil.copyfile(manifest_path, output_dir / "split.csv")
     write_run_config(output_dir, args, train_rows, val_rows, device)
     log_path = output_dir / "training_log.jsonl"
@@ -507,6 +517,13 @@ def main() -> None:
         metrics = dict(result.metrics)
         if device == "cuda":
             metrics["peak_allocated_mib"] = round(torch.cuda.max_memory_allocated() / 1024**2, 1)
+        if args.benchmark_eval_samples:
+            if device == "cuda":
+                torch.cuda.reset_peak_memory_stats()
+            metrics.update(trainer.evaluate())
+            metrics["eval_samples"] = len(eval_rows)
+            if device == "cuda":
+                metrics["eval_peak_mib"] = round(torch.cuda.max_memory_allocated() / 1024**2, 1)
         print("Benchmark metrics:", metrics)
         with (output_dir / "benchmark_metrics.json").open("w", encoding="utf-8") as stream:
             json.dump(metrics, stream, indent=2)
