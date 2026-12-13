@@ -124,3 +124,42 @@ python -m models.trocr.predict \
 - **Deskew and binarize default to OFF**: `scripts/augmentation.py` already applies rotation, blur, and JPEG/noise augmentations so the ViT encoder learns robustness end-to-end. Use `--deskew` / `--binarize` only when consistently preprocessing real manuscript scans for both training and inference.
 - **CLAHE defaults to ON**: Normalizes uneven illumination with minimal distortion on clean renders.
 - **Padding to square**: Preserves glyph aspect ratios across narrow and wide akṣaras.
+
+## Word pilots and recovery
+
+Run one command at a time from the project root on the CUDA computer.
+Each writes a timestamped folder with a summary.csv and logs under
+`outputs/trocr/experiments/`. Add `--dry-run` to preview commands.
+
+```powershell
+python -m models.trocr.experiments speed
+python -m models.trocr.experiments decode
+python -m models.trocr.experiments quality
+```
+
+Decode compares greedy and four beams on 2,000 seeded validation images
+from checkpoint-28125 with a generation limit of 65. The ordered row hashes
+must match. Use `--checkpoint PATH` for another word checkpoint. Keep the
+original stage run_config.json and split.csv alongside the checkpoint folder
+for manifest verification. With a standalone checkpoint the runner uses the
+CRNN stage 2 split and the evaluator's default preprocessing.
+
+After quality, substitute the chosen LR and effective batch in this example.
+
+```powershell
+python -m models.trocr.experiments warmup --lr 1e-5 --effective 32
+```
+
+Warmup compares 10%, 5%, and 1% over 16,000 training image presentations
+and the same 2,000 seeded validation images. These short schedules screen
+settings. Confirm promising results on all 50,000 validation images using
+the standalone evaluator without --sample-size. Pilots save no weights.
+
+Full word runs save recovery checkpoints every 1,000 optimizer steps by
+default. Set --recovery-steps 0 for epoch-only saves. The trainer keeps
+three checkpoints including the best validation CER checkpoint once available.
+For a restart, repeat the original full training command with the same
+settings and output directory, replacing --init-from PATH with
+--resume-from-checkpoint auto. If the latest save was interrupted, use
+--resume-from-checkpoint PATH pointing to the last complete checkpoint.
+The ETA uses elapsed time since launch and can underestimate validation time.

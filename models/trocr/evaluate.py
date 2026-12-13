@@ -13,6 +13,7 @@ import argparse
 import csv
 import hashlib
 import json
+import random
 import sys
 import time
 from pathlib import Path
@@ -51,6 +52,8 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--max-length", type=int, default=None)
     parser.add_argument("--num-beams", type=int)
+    parser.add_argument("--sample-size", type=int)
+    parser.add_argument("--sample-seed", type=int, default=42)
     parser.add_argument("--deskew", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--binarize", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--clahe", action=argparse.BooleanOptionalAction, default=None)
@@ -98,6 +101,11 @@ def main() -> None:
             f"[lines {args.start_line}:{args.end_line or 'end'}], unit_types={args.unit_types}"
         )
 
+    if args.sample_size is not None:
+        if not 1 <= args.sample_size <= len(rows):
+            parser.error("--sample-size must be between 1 and the selected split size")
+        rows = random.Random(args.sample_seed).sample(rows, args.sample_size)
+        print(f"Using {len(rows)} images with seed {args.sample_seed}")
     preprocess_cfg = PreprocessConfig(do_deskew=args.deskew, do_binarize=args.binarize, do_clahe=args.clahe)
     dataset = LabelCSVDataset(
         samples=rows,
@@ -112,6 +120,7 @@ def main() -> None:
     all_refs = [label for _, label in rows]
     inference_seconds: list[float] = []
 
+    eval_start = time.perf_counter()
     with torch.no_grad():
         for batch_number, batch in enumerate(loader, 1):
             pixel_values = batch["pixel_values"].to(device)
@@ -127,7 +136,8 @@ def main() -> None:
             all_preds.extend(preds)
             inference_seconds.extend([elapsed] * len(preds))
             if batch_number % 100 == 0 or batch_number == len(loader):
-                print(f"Evaluated {len(all_preds):,}/{len(rows):,} images", flush=True)
+                eta = (time.perf_counter() - eval_start) * (len(rows) / len(all_preds) - 1)
+                print(f"Evaluated {len(all_preds):,}/{len(rows):,} images | ETA {eta/60:.1f} min", flush=True)
 
     metrics = calculate_metrics(all_refs, all_preds, normalization="NFC", strip_edges=True)
     metrics.update(
@@ -135,6 +145,8 @@ def main() -> None:
             "architecture": "trocr",
             "split": args.split if args.split_manifest else eval_tag,
             "num_beams": args.num_beams,
+            "sample_seed": args.sample_seed if args.sample_size else None,
+            "rows_sha256": hashlib.sha256(json.dumps(rows, default=str).encode()).hexdigest(),
             "max_length": max_length,
             "mean_inference_seconds_per_sample": sum(inference_seconds) / len(inference_seconds),
             "device": device,
@@ -159,6 +171,8 @@ def main() -> None:
         local_checkpoint.parent / "evaluation" if staged and eval_tag == "validation"
         else root / "outputs" / "trocr" / "evaluations" / f"{ckpt_name}_{eval_tag}"
     )
+    if args.sample_size:
+        default_out = default_out / f"sample_{args.sample_size}_seed{args.sample_seed}_beam{args.num_beams}"
     out_dir = resolve_project_path(args.output_dir, default_out, root)
     out_dir.mkdir(parents=True, exist_ok=True)
 

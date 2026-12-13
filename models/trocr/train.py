@@ -16,6 +16,7 @@ import platform
 import random
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -80,8 +81,20 @@ def build_compute_metrics(processor):
 class JsonlLoggingCallback(TrainerCallback):
     """Appends Trainer log events to output_dir/training_log.jsonl."""
 
-    def __init__(self, log_path: Path):
+    def __init__(self, log_path: Path, recovery_steps=0):
         self.log_path = log_path
+        self.recovery_steps = recovery_steps
+
+    def on_step_end(self, args, state, control, **kwargs):
+        # Let the normal epoch-end evaluation save the boundary checkpoint.
+        if (self.recovery_steps and state.global_step % self.recovery_steps == 0
+                and state.global_step < state.max_steps and state.epoch % 1):
+            control.should_save = True
+        return control
+
+    def on_save(self, args, state, control, **kwargs):
+        self._append({"event": "checkpoint", "global_step": state.global_step})
+        print(f"Saved checkpoint-{state.global_step}", flush=True)
 
     def _append(self, entry: dict) -> None:
         entry["timestamp"] = datetime.now(timezone.utc).isoformat()
@@ -97,10 +110,18 @@ class JsonlLoggingCallback(TrainerCallback):
             "global_step": state.global_step,
             **logs,
         }
+        if "loss" in logs and state.global_step > self.start_step:
+            elapsed = time.monotonic() - self.started
+            remaining = state.max_steps - state.global_step
+            eta = elapsed * remaining / (state.global_step - self.start_step)
+            entry.update(total_steps=state.max_steps, estimated_seconds_remaining=round(eta))
+            print(f"Step {state.global_step:,}/{state.max_steps:,} | approximate ETA {eta/3600:.2f} h", flush=True)
         self._append(entry)
 
     def on_train_begin(self, args, state, control, **kwargs):
-        self._append({"event": "train_begin"})
+        self.started = time.monotonic()
+        self.start_step = state.global_step
+        self._append({"event": "train_begin", "global_step": state.global_step})
 
     def on_train_end(self, args, state, control, **kwargs):
         self._append({"event": "train_end", "final_global_step": state.global_step})
@@ -138,6 +159,7 @@ def write_run_config(output_dir: Path, args, train_rows, val_rows, device: str) 
         "max_target_length": args.max_target_length,
         "dynamic_padding": args.dynamic_padding,
         "benchmark_steps": args.benchmark_steps,
+        "recovery_steps": args.recovery_steps,
         "benchmark_eval_samples": args.benchmark_eval_samples,
         "warmup_ratio": args.warmup_ratio,
         "weight_decay": args.weight_decay,
@@ -240,11 +262,19 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--min-token-count", type=int, default=20, help="Minimum training-label occurrences for discovered IAST tokens")
     parser.add_argument("--dynamic-padding", action="store_true", help="Pad labels to the longest target in each batch")
+    parser.add_argument("--recovery-steps", type=int, default=None,
+                        help="Extra resumable saves every N optimizer steps (words: 1000, 0 disables)")
     parser.add_argument("--benchmark-steps", type=int, help="Short run without checkpoint saves")
     parser.add_argument("--benchmark-eval-samples", type=int, default=0,
                         help="Evaluate a seeded validation subset after the benchmark")
     parser.add_argument("--resume-from-checkpoint", default=None)
     args = parser.parse_args()
+    if args.recovery_steps is None:
+        args.recovery_steps = 1000 if args.stage == "words" else 0
+    if args.recovery_steps < 0:
+        parser.error("--recovery-steps must be nonnegative")
+    if args.benchmark_steps:
+        args.recovery_steps = 0
     if args.benchmark_eval_samples < 0 or (args.benchmark_eval_samples and not args.benchmark_steps):
         parser.error("--benchmark-eval-samples requires --benchmark-steps and a nonnegative size")
     if args.benchmark_steps is not None and (
@@ -507,7 +537,7 @@ def main() -> None:
         processing_class=processor,
         data_collator=collate_dynamic_targets if args.dynamic_padding else default_data_collator,
         compute_metrics=build_compute_metrics(processor),
-        callbacks=[JsonlLoggingCallback(log_path)],
+        callbacks=[JsonlLoggingCallback(log_path, args.recovery_steps)],
     )
 
     if args.benchmark_steps and device == "cuda":
