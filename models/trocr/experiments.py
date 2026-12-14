@@ -1,4 +1,4 @@
-﻿"""Run isolated TrOCR word pilots from the repository root."""
+"""Run isolated TrOCR word pilots from the repository root."""
 import argparse
 import csv
 import json
@@ -29,7 +29,10 @@ def main():
     parser.add_argument("mode", choices=["speed", "quality", "warmup", "decode"])
     parser.add_argument("--lr", choices=["1e-5", "5e-5"], help="Winning LR for warmup trials")
     parser.add_argument("--effective", type=int, choices=[16, 32], help="Winning batch for warmup trials")
-    parser.add_argument("--checkpoint", type=Path, default=Path("outputs/trocr/stage2_words_iast/checkpoint-28125"))
+    legacy = Path("outputs/archive/trocr/dell/stage2_words_iast/checkpoint-28125")
+    if not legacy.is_dir():
+        legacy = Path("outputs/trocr/stage2_words_iast/checkpoint-28125")
+    parser.add_argument("--checkpoint", type=Path, default=legacy)
     parser.add_argument("--samples", type=int, default=2000, help="Decode subset size")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -37,11 +40,12 @@ def main():
         parser.error("warmup requires --lr and --effective from the quality results")
     if args.mode != "warmup" and (args.lr or args.effective):
         parser.error("--lr and --effective apply only to warmup")
-    root = Path("outputs/trocr")
-    source = root / "stage1_characters_iast/best"
+    source = Path("outputs/archive/trocr/dell/stage1_characters_iast/best")
+    if not source.is_dir():
+        source = Path("outputs/trocr/stage1_characters_iast/best")
     if args.mode == "decode":
         source = args.checkpoint
-    dest = root / "experiments" / datetime.now().strftime(f"{args.mode}_%Y%m%d_%H%M%S")
+    dest = Path("outputs/benchmarks/trocr") / datetime.now().strftime(f"{args.mode}_%Y%m%d_%H%M%S")
     if not args.dry_run:
         import torch
         if not torch.cuda.is_available() or not source.is_dir():

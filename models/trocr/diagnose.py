@@ -67,7 +67,10 @@ def inspect_batch(model, tok, batch, samples, device):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, default=Path("outputs/trocr/stage2_words_iast/checkpoint-28125"))
+    legacy = Path("outputs/archive/trocr/dell/stage2_words_iast/checkpoint-28125")
+    if not legacy.is_dir():
+        legacy = Path("outputs/trocr/stage2_words_iast/checkpoint-28125")
+    parser.add_argument("--checkpoint", type=Path, default=legacy)
     parser.add_argument("--manifest", type=Path, default=Path("outputs/crnn/stage2_words/split.csv"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=64, help="Images per split")

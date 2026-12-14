@@ -17,9 +17,9 @@ This section supersedes the earlier pilot priorities below. No new full run has 
 
 ```powershell
 $py = ".\.venv\Scripts\python.exe"
-$char = "outputs/trocr/stage1_characters_iast/best"
-& $py -m models.trocr.evaluate --checkpoint $char --split validation --unit-types character --batch-size 8 --num-beams 1 --max-length 65 --output-dir outputs/trocr/experiments/char_original_greedy
-& $py -m models.trocr.evaluate --checkpoint $char --split validation --unit-types character --batch-size 8 --num-beams 1 --max-length 65 --legacy-lag --output-dir outputs/trocr/experiments/char_original_lag
+$char = "outputs/archive/trocr/dell/stage1_characters_iast/best"
+& $py -m models.trocr.evaluate --checkpoint $char --split validation --unit-types character --batch-size 8 --num-beams 1 --max-length 65 --output-dir outputs/benchmarks/trocr/char_original_greedy
+& $py -m models.trocr.evaluate --checkpoint $char --split validation --unit-types character --batch-size 8 --num-beams 1 --max-length 65 --legacy-lag --output-dir outputs/benchmarks/trocr/char_original_lag
 ```
 
 | Evidence and time | Action | Valid claim |
@@ -88,7 +88,7 @@ The old training and validation loss values are not comparable to new runs.
 First, verify on the same 2,000 images as the overnight decoding trial on DELL:
 
 ```powershell
-.\.venv\Scripts\python.exe -m models.trocr.evaluate --checkpoint outputs/trocr/stage2_words_iast/checkpoint-28125 --split validation --unit-types word --batch-size 8 --num-beams 1 --max-length 65 --legacy-lag --sample-size 2000 --sample-seed 42 --output-dir outputs/trocr/experiments/legacy_lag_2000
+.\.venv\Scripts\python.exe -m models.trocr.evaluate --checkpoint outputs/archive/trocr/dell/stage2_words_iast/checkpoint-28125 --split validation --unit-types word --batch-size 8 --num-beams 1 --max-length 65 --legacy-lag --sample-size 2000 --sample-seed 42 --output-dir outputs/benchmarks/trocr/legacy_lag_2000
 ```
 
 Compare rows_sha256 with the overnight beam1 metrics. For the full split,

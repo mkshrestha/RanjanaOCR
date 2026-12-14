@@ -1,8 +1,13 @@
+import DocumentResult from './DocumentResult';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
-const models = [['crnn', 'CRNN'], ['trocr', 'TrOCR']];
+const modes = {
+  character: { key: 'crnn', label: 'Character', sample: 'sample-ka.png' },
+  word: { key: 'crnn_word', label: 'Word', sample: 'sample-sundara.png' },
+  document: { key: 'crnn_word', label: 'Document' },
+};
 const formats = ['image/png', 'image/jpeg', 'image/webp'];
 
 function Result({ name, result, configured, loading }) {
@@ -40,6 +45,14 @@ function Result({ name, result, configured, loading }) {
 
 function App() {
   const input = useRef();
+  const [mode, setMode] = useState('character');
+  const [autoFit, setAutoFit] = useState(true);
+  const selected = modes[mode];
+  const isDoc = mode === 'document';
+  const [page,setPage] = useState(1);
+  const accepted = isDoc ? [...formats,'application/pdf'] : formats;
+  const [loadingSample, setLoadingSample] = useState(false);
+  const [isSample, setIsSample] = useState(false);
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState('');
   const [available, setAvailable] = useState({});
@@ -69,22 +82,27 @@ function App() {
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
-  function choose(next) {
+  function choose(next, sampleFile = false) {
     if (!next || active) return;
-    if (!formats.includes(next.type)) return setError('Choose a PNG, JPEG, or WebP image.');
+    if (!accepted.includes(next.type)) return setError(isDoc ? 'Choose a PDF or image.' : 'Choose a PNG, JPEG, or WebP image.');
     if (next.size > 10 * 1024 * 1024) return setError('Choose an image under 10 MB.');
+    setPage(1);
     setFile(next);
+    setIsSample(sampleFile);
     setResults({});
     setError('');
   }
 
   async function sample() {
+    setLoadingSample(true);
     try {
-      const r = await fetch('/sample-ka.png');
+      const r = await fetch('/' + selected.sample);
       if (!r.ok) throw new Error();
-      choose(new File([await r.blob()], 'sample-ka.png', { type: 'image/png' }));
+      choose(new File([await r.blob()], selected.sample, { type: 'image/png' }), true);
     } catch {
       setError('Could not load the sample image.');
+    } finally {
+      setLoadingSample(false);
     }
   }
 
@@ -96,7 +114,8 @@ function App() {
     try {
       const form = new FormData();
       form.append('image', file);
-      const response = await fetch('/api/recognize', { method: 'POST', body: form });
+      const query = new URLSearchParams({ mode, auto_fit: String(autoFit) });
+      const response = await fetch(isDoc ? '/api/document?page='+page : '/api/recognize?' + query, { method: 'POST', body: form });
       const result = await response.json();
       if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Could not recognize the image.');
       setResults(result);
@@ -123,30 +142,55 @@ function App() {
     </aside>
     <div className="workspace">
       <section aria-labelledby="upload-heading" className="input-panel">
-        <h2 id="upload-heading">Input image</h2>
-        <p className="section-hint">Upload a cropped character or word.</p>
-        <input ref={input} type="file" accept={formats.join(',')} className="sr-only" tabIndex={-1}
-          aria-label="Upload cropped Ranjana image" disabled={active} onChange={e => { choose(e.target.files[0]); e.target.value = ''; }} />
-        <button className={'dropzone' + (hover ? ' hovered' : '')} disabled={active}
+        <h2 id="upload-heading">{isDoc ? 'Input document' : 'Input image'}</h2>
+        <div className="crop-mode" role="group" aria-label="Recognition mode">
+          {Object.entries(modes).map(([id, option]) =>
+            <button key={id} aria-pressed={mode === id} disabled={active || loadingSample}
+              onClick={() => {
+                if (mode === id) return;
+                setMode(id);
+                if (isSample || file?.type === 'application/pdf') setFile(null);
+                setResults({});
+                setError('');
+              }}>{option.label}</button>
+          )}
+        </div>
+        <p className="section-hint">{isDoc ? 'Choose a single-column page of typed Ranjana. Use a straight, clear scan or select a PDF page.' : mode === 'word'
+          ? 'Upload one word at its original size. Keep all strokes and vowel marks visible.'
+          : 'Upload a crop of one Ranjana character.'}</p>
+        <input ref={input} type="file" accept={accepted.join(',')} className="sr-only" tabIndex={-1}
+          aria-label="Upload Ranjana file" disabled={active} onChange={e => { choose(e.target.files[0]); e.target.value = ''; }} />
+        <button className={'dropzone' + (hover ? ' hovered' : '')} disabled={active || loadingSample}
           onClick={() => input.current.click()} onDragOver={e => { e.preventDefault(); setHover(true); }}
           onDragLeave={() => setHover(false)}
           onDrop={e => { e.preventDefault(); setHover(false); choose(e.dataTransfer.files[0]); }}>
-          {preview ? <><img src={preview} alt="Selected Ranjana crop" /><span className="filename">{file.name}</span><span className="hint">Click to replace</span></>
-            : <><strong>Choose or drop an image</strong><span className="hint">PNG, JPEG or WebP · up to 10 MB</span></>}
+          {preview && file ? <>{file.type !== 'application/pdf' && <img src={preview} alt="Selected input" />}<span className="filename">{file.name}</span><span className="hint">Click to replace</span></>
+            : <><strong>Choose or drop a file</strong><span className="hint">{isDoc && 'PDF, '}PNG, JPEG or WebP · up to 10 MB</span></>}
         </button>
+        {isDoc && file?.type === 'application/pdf' && <label className="auto-fit">PDF page
+          <input type="number" min="1" step="1" value={page} disabled={active} onChange={e=>{setPage(e.target.value);setResults({});setError('');}} />
+        </label>}
+        {isDoc && available.crnn_word===false && <p className="error">Word checkpoint required.</p>}
         {error && <p className="error" role="alert">{error}</p>}
+        {mode === 'word' && <label className="auto-fit">
+          <input type="checkbox" checked={autoFit} disabled={active} onChange={e => {
+            setAutoFit(e.target.checked);
+            setResults({});
+          }} />
+          Automatically adjust word size and margins
+        </label>}
         <div className="actions">
-          <button className="primary" onClick={run} disabled={!file || active || !Object.values(available).some(Boolean)}>{active ? 'Recognizing…' : 'Recognize'}</button>
-          <button className="secondary" disabled={active} onClick={sample}>Try a sample</button>
+          <button className="primary" onClick={run} disabled={!file || (isDoc && !(Number.isInteger(+page) && +page>0)) || active || loadingSample || !available[selected.key]}>{active ? 'Recognizing…' : 'Recognize'}</button>
+          {!isDoc && <button className="secondary" disabled={active || loadingSample} onClick={sample}>Try a sample {mode}</button>}
         </div>
       </section>
       <section aria-labelledby="results-heading" className="results-panel" aria-busy={active}>
-        <h2 id="results-heading">Compare predictions</h2>
-        <table className="comparison">
+        <h2 id="results-heading">Recognition result</h2>
+        {isDoc ? <DocumentResult key={results.tokens ? "done" : "ready"} result={results} active={active} /> : <table className="comparison">
           <thead><tr><th scope="col">Model</th><th scope="col">IAST</th><th scope="col">Devanagari</th></tr></thead>
-          <tbody>{models.map(([key, name]) => <Result key={key} name={name} result={results[key]} configured={available[key]} loading={active} />)}</tbody>
-        </table>
-        <p className="results-note">Devanagari is converted from each model’s IAST prediction.</p>
+          <tbody aria-live="polite"><Result key={mode} name={'CRNN · ' + selected.label} result={results[selected.key]} configured={available[selected.key]} loading={active} /></tbody>
+        </table>}
+        <p className="results-note">Devanagari is converted from the IAST prediction.</p>
       </section>
     </div>
   </main>;

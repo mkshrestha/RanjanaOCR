@@ -48,6 +48,12 @@ h1 {
 .workspace { min-width: 0; padding: clamp(24px, 4vw, 63px); display: grid; align-content: center; gap: 32px; }
 h2 { font: 600 clamp(1.46rem, 2.45vw, 1.95rem)/1.05 Baskerville, "Palatino Linotype", Georgia, serif; letter-spacing: -.03em; }
 .section-hint { margin: 7px 0 13px; color: var(--ink-muted); line-height: 1.5; }
+.auto-fit { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: .94rem; cursor: pointer; }
+.auto-fit input { accent-color: var(--maroon); width: 17px; height: 17px; flex: none; margin: 0; }
+.crop-mode { display: inline-flex; margin-top: 14px; border: 1px solid var(--maroon); border-radius: 3px; }
+.crop-mode button { min-height: 40px; padding: 7px 20px; color: var(--maroon); background: transparent; border: 0; font-weight: 600; }
+.crop-mode button[aria-pressed="true"] { background: var(--maroon); color: var(--paper); }
+.crop-mode button[aria-pressed="false"]:hover { background: #e8dac9; }
 .dropzone {
   width: 100%;
   min-height: 172px;
@@ -115,3 +121,18 @@ h2 { font: 600 clamp(1.46rem, 2.45vw, 1.95rem)/1.05 Baskerville, "Palatino Linot
   .specimen img { aspect-ratio: .95; }
   .comparison :is(th,td) { padding: 9px 7px; }
 }
+
+.input-panel { min-width: 0; }
+.auto-fit input[type=number] { width: 6em; height: 36px; font: inherit; padding: 4px; }
+.tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0; }
+.sheet-scroll { max-height: 65vh; overflow: auto; border: 1px solid var(--line); background: white; }
+.sheet { position: relative; }
+.sheet.zoom { width: 200%; min-width: 940px; }
+.sheet img { display: block; width: 100%; }
+.region { position: absolute; padding: 0; border: 1px solid #387b7080; background: #387b7008; }
+.region.review { border-color: #bf7800; background: #ffba3529; }
+.region:hover, .region[aria-pressed=true] { background: #ac343636; outline: 2px solid var(--maroon); z-index: 1; }
+.reading { overflow-wrap: anywhere; }
+.reading strong { font-size: 1.25rem; }
+.transcript { margin: 12px 0; background: var(--paper); border: 1px solid var(--line); padding: 18px; white-space: pre-wrap; overflow-wrap: anywhere; font: 1.15rem/1.8 Georgia, "Nirmala UI", serif; }
+@media (max-width: 500px) { .crop-mode button { padding: 6px 9px; font-size: .875rem; } }

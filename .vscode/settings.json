@@ -1,0 +1,19 @@
+{
+  "python.analysis.exclude": [
+    "**/.git", "**/.venv", "**/__pycache__", "**/node_modules",
+    "datasets/raw", "outputs", "Multiple files", "web_demo/frontend/dist"
+  ],
+  "files.watcherExclude": {
+    "**/datasets/raw/images/**": true,
+    "**/outputs/**": true,
+    "**/Multiple files/**": true,
+    "**/.venv/**": true,
+    "**/node_modules/**": true
+  },
+  "search.exclude": {
+    "**/datasets/raw/images/**": true,
+    "**/outputs/.tools/**": true,
+    "**/outputs/archive/**": true,
+    "**/Multiple files/**": true
+  }
+}

@@ -9,3 +9,9 @@ datasets/annotations/labels.csv
 datasets/splits/*.csv
 
 outputs/
+
+# Local transfers and downloaded model weights
+/Multiple files/
+*.safetensors
+*.pt
+*.pth
