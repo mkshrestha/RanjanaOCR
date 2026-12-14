@@ -14,6 +14,26 @@ from transformers import AddedToken, TrOCRProcessor, VisionEncoderDecoderModel
 IAST_TOKENS = ("ś", "ḍ", "ḥ", "ḷ", "ḹ", "ṁ", "ṃ", "ṅ", "ṇ", "ṛ", "ṝ", "ṣ", "ṭ")
 
 
+LOSS_ALIGNMENT = "seq2seq_same_position_v1"
+
+
+def aligned_token_loss(logits, labels, vocab_size, num_items_in_batch=None, **kwargs):
+    """VisionEncoderDecoder already shifts decoder inputs. Never shift labels again."""
+    loss = torch.nn.functional.cross_entropy(
+        logits.float().reshape(-1, vocab_size), labels.reshape(-1),
+        ignore_index=-100, reduction="mean" if num_items_in_batch is None else "sum",
+    )
+    if num_items_in_batch is not None:
+        loss = loss / torch.as_tensor(num_items_in_batch, device=loss.device)
+    return loss
+
+
+def configure_training_loss(model):
+    # Transformers 4.57.6 otherwise falls back to ForCausalLMLoss.
+    model.loss_function = aligned_token_loss
+    model.config.ranjana_loss_alignment = LOSS_ALIGNMENT
+
+
 def validate_decoder_vocabulary(model: VisionEncoderDecoderModel, tokenizer) -> None:
     decoder = model.decoder
     size = len(tokenizer)
@@ -125,5 +145,7 @@ def load_trocr(
     pretrained_str = str(pretrained)
     processor = TrOCRProcessor.from_pretrained(pretrained_str)
     model = VisionEncoderDecoderModel.from_pretrained(pretrained_str)
+    if getattr(model.config, "ranjana_loss_alignment", None) == LOSS_ALIGNMENT:
+        configure_training_loss(model)
     model.to(device)
     return processor, model

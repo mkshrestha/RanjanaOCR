@@ -9,6 +9,7 @@ optional shared split manifest `datasets/splits/shared_splits.csv`).
 from __future__ import annotations
 
 import argparse
+import csv
 from collections import Counter
 import hashlib
 import json
@@ -44,6 +45,8 @@ from models.trocr.dataset import (  # noqa: E402
     stratified_holdout,
 )
 from models.trocr.model import (  # noqa: E402
+    LOSS_ALIGNMENT,
+    configure_training_loss,
     configure_model_for_generation,
     extend_iast_vocabulary,
     load_trocr,
@@ -58,7 +61,7 @@ from utils.seed import set_seed  # noqa: E402
 PROJECT_ROOT = get_project_root(Path(__file__))
 
 
-def build_compute_metrics(processor):
+def build_compute_metrics(processor, pilot_rows=None, pilot_output=None):
     def compute_metrics(eval_pred):
         pred_ids = eval_pred.predictions
         label_ids = eval_pred.label_ids
@@ -67,6 +70,17 @@ def build_compute_metrics(processor):
         pred_ids = np.where(pred_ids >= 0, pred_ids, processor.tokenizer.pad_token_id)
         pred_str = processor.tokenizer.batch_decode(pred_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
         label_str = processor.tokenizer.batch_decode(label_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+
+        if pilot_output is not None:
+            if len(pilot_rows) != len(pred_str) or len(label_str) != len(pred_str):
+                raise ValueError("Pilot prediction count differs from validation panel")
+            with pilot_output.open("w", newline="", encoding="utf-8-sig") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["image_path", "reference", "prediction"])
+                for (path, ref), decoded, pred in zip(pilot_rows, label_str, pred_str):
+                    if normalize_text(decoded, "NFC", True) != ref:
+                        raise ValueError(f"Unexpected pilot validation reference for {path}")
+                    writer.writerow([path, ref, pred])
 
         summary = calculate_metrics(label_str, pred_str, normalization="NFC", strip_edges=True)
         return {
@@ -155,6 +169,7 @@ def write_run_config(output_dir: Path, args, train_rows, val_rows, device: str) 
         "gradient_checkpointing": args.gradient_checkpointing,
         "effective_batch_size": args.batch_size * args.gradient_accumulation_steps,
         "optimizer": args.optim,
+        "loss_alignment": LOSS_ALIGNMENT,
         "learning_rate": args.lr,
         "max_target_length": args.max_target_length,
         "dynamic_padding": args.dynamic_padding,
@@ -369,6 +384,10 @@ def main() -> None:
     default_output = f"outputs/trocr/{stage_name}" if stage_name else cfg.get("output_dir", "outputs/trocr/checkpoints/default")
     output_dir = resolve_project_path(args.output_dir, default_output, root)
     resume_checkpoint = resolve_resume(args, output_dir, root)
+    if resume_checkpoint:
+        saved = load_json_config(resume_checkpoint / "config.json")
+        if saved.get("ranjana_loss_alignment") != LOSS_ALIGNMENT:
+            raise ValueError("Unverified loss alignment. Start a fresh run in a new directory.")
     args.manifest_sha256 = None
     args.added_iast_tokens = []
     args.iast_token_ids = {}
@@ -454,6 +473,7 @@ def main() -> None:
     model_source = str(resume_checkpoint) if resume_checkpoint and stage_name else args.pretrained
     print(f"Loading processor + model from: {model_source}")
     processor, model = load_trocr(model_source, device)
+    configure_training_loss(model)
     if args.extend_iast_vocab:
         if resume_checkpoint:
             validate_decoder_vocabulary(model, processor.tokenizer)
@@ -536,7 +556,10 @@ def main() -> None:
         eval_dataset=eval_dataset,
         processing_class=processor,
         data_collator=collate_dynamic_targets if args.dynamic_padding else default_data_collator,
-        compute_metrics=build_compute_metrics(processor),
+        compute_metrics=build_compute_metrics(
+            processor, eval_rows,
+            output_dir / "predictions.csv" if args.benchmark_eval_samples else None,
+        ),
         callbacks=[JsonlLoggingCallback(log_path, args.recovery_steps)],
     )
 
@@ -552,6 +575,7 @@ def main() -> None:
                 torch.cuda.reset_peak_memory_stats()
             metrics.update(trainer.evaluate())
             metrics["eval_samples"] = len(eval_rows)
+            metrics["rows_sha256"] = hashlib.sha256(json.dumps(eval_rows, default=str).encode()).hexdigest()
             if device == "cuda":
                 metrics["eval_peak_mib"] = round(torch.cuda.max_memory_allocated() / 1024**2, 1)
         print("Benchmark metrics:", metrics)

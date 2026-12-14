@@ -32,6 +32,7 @@ from models.trocr.dataset import (  # noqa: E402
     load_split_rows,
 )
 from models.trocr.model import load_trocr  # noqa: E402
+from models.trocr.legacy_decode import legacy_decode  # noqa: E402
 from models.trocr.preprocessing import PreprocessConfig  # noqa: E402
 from utils.paths import get_project_root, resolve_project_path  # noqa: E402
 from utils.text import normalize_text  # noqa: E402
@@ -52,6 +53,8 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--max-length", type=int, default=None)
     parser.add_argument("--num-beams", type=int)
+    parser.add_argument("--legacy-lag", action="store_true",
+                        help="Diagnostic greedy decoding for double-shift checkpoints only")
     parser.add_argument("--sample-size", type=int)
     parser.add_argument("--sample-seed", type=int, default=42)
     parser.add_argument("--deskew", action=argparse.BooleanOptionalAction, default=None)
@@ -82,6 +85,13 @@ def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     processor, model = load_trocr(args.checkpoint, device)
     model.eval()
+    if args.legacy_lag and (args.num_beams != 1 or not args.output_dir or
+                            getattr(model.config, "ranjana_loss_alignment", None)):
+        parser.error("--legacy-lag needs an old checkpoint, --num-beams 1 and a separate --output-dir")
+    if args.legacy_lag:
+        destination = resolve_project_path(args.output_dir, "", root)
+        if destination.exists() and any(destination.iterdir()):
+            parser.error("Use a fresh --output-dir for legacy decoding")
 
     max_length = args.max_length or getattr(model.generation_config, "max_length", None) or 24
 
@@ -127,7 +137,12 @@ def main() -> None:
             if device == "cuda":
                 torch.cuda.synchronize()
             started = time.perf_counter()
-            generated_ids = model.generate(pixel_values, max_length=max_length, num_beams=args.num_beams)
+            if args.legacy_lag:
+                features = model.get_encoder()(pixel_values, return_dict=True)
+                generated_ids = legacy_decode(model, features, processor.tokenizer.bos_token_id,
+                                              processor.tokenizer.eos_token_id, max_length)
+            else:
+                generated_ids = model.generate(pixel_values, max_length=max_length, num_beams=args.num_beams)
             if device == "cuda":
                 torch.cuda.synchronize()
             elapsed = (time.perf_counter() - started) / len(pixel_values)
@@ -145,6 +160,7 @@ def main() -> None:
             "architecture": "trocr",
             "split": args.split if args.split_manifest else eval_tag,
             "num_beams": args.num_beams,
+            "decoder": "legacy_lag" if args.legacy_lag else "generate",
             "sample_seed": args.sample_seed if args.sample_size else None,
             "rows_sha256": hashlib.sha256(json.dumps(rows, default=str).encode()).hexdigest(),
             "max_length": max_length,
