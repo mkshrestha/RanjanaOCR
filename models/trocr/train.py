@@ -205,11 +205,16 @@ def parse_args() -> argparse.Namespace:
     pre_parser = argparse.ArgumentParser(add_help=False)
     pre_parser.add_argument("--project-root", type=Path, default=PROJECT_ROOT)
     pre_parser.add_argument("--config", default="configs/trocr.json")
+    pre_parser.add_argument("--stage", choices=("characters", "words"))
     pre_args, _ = pre_parser.parse_known_args()
 
     resolved_root = pre_args.project_root.resolve()
     cfg_path = resolve_project_path(pre_args.config, "configs/trocr.json", resolved_root)
+    if not cfg_path.is_file() and pre_args.config != "configs/trocr.json":
+        pre_parser.error(f"Missing configuration: {cfg_path}")
     cfg = load_json_config(cfg_path) if cfg_path.is_file() else {}
+    if "stage_defaults" in cfg and pre_args.stage not in cfg["stage_defaults"]:
+        pre_parser.error("Choose a --stage supported by this configuration")
     prep = cfg.get("preprocessing", {})
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -226,7 +231,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--init-from", type=Path, help="Best TrOCR character export used to initialize word training")
     parser.add_argument(
         "--extend-iast-vocab",
-        action="store_true",
+        action=argparse.BooleanOptionalAction, default=False,
         help="Extend the IAST tokenizer when initializing either matched stage",
     )
     parser.add_argument(
@@ -276,14 +281,23 @@ def parse_args() -> argparse.Namespace:
         default=bool(cfg.get("dataloader_persistent_workers", True)),
     )
     parser.add_argument("--min-token-count", type=int, default=20, help="Minimum training-label occurrences for discovered IAST tokens")
-    parser.add_argument("--dynamic-padding", action="store_true", help="Pad labels to the longest target in each batch")
+    parser.add_argument("--dynamic-padding", action=argparse.BooleanOptionalAction, default=False,
+                        help="Pad labels to the longest target in each batch")
     parser.add_argument("--recovery-steps", type=int, default=None,
                         help="Extra resumable saves every N optimizer steps (words: 1000, 0 disables)")
     parser.add_argument("--benchmark-steps", type=int, help="Short run without checkpoint saves")
     parser.add_argument("--benchmark-eval-samples", type=int, default=0,
                         help="Evaluate a seeded validation subset after the benchmark")
     parser.add_argument("--resume-from-checkpoint", default=None)
+    defaults = cfg.get("stage_defaults", {}).get(pre_args.stage, {})
+    allowed = {"epochs", "batch_size", "eval_batch_size", "gradient_accumulation_steps",
+               "max_target_length", "extend_iast_vocab", "dynamic_padding", "output_dir"}
+    if defaults.keys() - allowed:
+        parser.error(f"Unknown stage settings: {sorted(defaults.keys() - allowed)}")
+    parser.set_defaults(**defaults)
     args = parser.parse_args()
+    if args.benchmark_steps and defaults and args.output_dir == defaults.get("output_dir"):
+        parser.error("Use a separate --output-dir for the benchmark")
     if args.recovery_steps is None:
         args.recovery_steps = 1000 if args.stage == "words" else 0
     if args.recovery_steps < 0:

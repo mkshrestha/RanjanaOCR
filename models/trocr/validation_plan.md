@@ -1,6 +1,50 @@
 # TrOCR word recognition decision plan
 
-This is a proposed protocol. It records the decisions following the December 14 pilots. The tests below are pending.
+## Execution order after the loss diagnosis
+
+This section supersedes the earlier pilot priorities below. No new full run has been authorized or started. Preserve the original images, labels, split manifests and model files.
+
+### 1. Preserve a usable result first
+
+- [ ] On DELL, verify the training parent using stage2_words_iast/run_config.json. The DELL pilots used stage1_characters_iast/best. The ASUS stage1_characters folder came from ACER and is a different run. Do not substitute it. Back up DELL's actual character export and its processor, run config, manifest, logs, trainer state and word checkpoints independently of Git.
+- [ ] Confirm the code revision and run the 2,000-image compatibility command below. Match rows_sha256 with decode_20261214_023257/beam1/metrics.json. Compare CER, WER, exact counts, latency and paired gains/losses against 27.09% CER, 78.70% WER and 426/2,000 exact. If the rows differ, resolve the manifest or ordering first. If the gain disappears, audit the prediction files before expanding.
+- [ ] If the gain holds, evaluate all 50,000 validation images in a fresh directory and retain the original greedy results. Use separate names for each checkpoint and decoder. If later legacy epoch checkpoints survive, re-rank them on the same panel before claiming epoch one is best under the compatibility decoder.
+
+### 2. Decide whether to repeat character training
+
+- [ ] Inspect DELL's original character training code, environment, loss warnings, tokenizer IDs and run metadata. Check actual target offsets on that checkpoint. A warning or a low CER alone cannot confirm how the weights were trained.
+- [ ] Evaluate all 1,859 matched character rows with ordinary greedy generation. If legacy alignment is suspected, repeat with the compatibility decoder. Commands assume the original DELL run directory and a fresh destination.
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$char = "outputs/trocr/stage1_characters_iast/best"
+& $py -m models.trocr.evaluate --checkpoint $char --split validation --unit-types character --batch-size 8 --num-beams 1 --max-length 65 --output-dir outputs/trocr/experiments/char_original_greedy
+& $py -m models.trocr.evaluate --checkpoint $char --split validation --unit-types character --batch-size 8 --num-beams 1 --max-length 65 --legacy-lag --output-dir outputs/trocr/experiments/char_original_lag
+```
+
+| Evidence and time | Action | Valid claim |
+|---|---|---|
+| Stage 1 verified correctly aligned | Reuse its best export with a fresh Stage 2 optimizer | Corrected word training with verified character initialization |
+| Stage 1 affected or uncertain, deadline tight | Preserve recovered evaluations. Optionally pilot corrected Stage 2 from old Stage 1 weights | Legacy initialization with corrected word training, if run |
+| Stage 1 affected or uncertain, time for a clean comparison | Restart Stage 1 from microsoft/trocr-base-printed with IAST extension and corrected loss. Start Stage 2 from that new best export | Both stages trained with the corrected objective |
+
+Do not resume a legacy optimizer into the new objective. Never mix a newly trained character score with a word checkpoint derived from another character model without identifying both lineages.
+
+### 3. Verify the fix before committing the GPU
+
+- [ ] Run regression tests on DELL. Verify the first batch loss against same-position cross entropy, including padding. Check that the processor and tokenizer round-trip representative targets. Keep the start and end tokens consistent across training and generation.
+- [ ] If running a new stage, use a fresh directory. Start with a short pilot and save its predictions. Confirm finite gradients, actual optimizer steps, standard greedy generation and improving exact recognition on short and long targets. If that fails, fit 128 training examples and inspect processed images before spending an epoch. Benchmarks do not save weights.
+- [ ] Freeze the schedule and compute budget before full training. Retain the original primary selection rule of lowest validation CER, report WER and exact match at that same checkpoint, and log all costs. Do not choose a schedule using old double-shift scores. The intermediate evaluation milestones below require extra instrumentation. Current training evaluates at epoch boundaries and separately saves recovery checkpoints every 1,000 word steps.
+- [ ] Reserve enough time for full validation and writing. Plan roughly 11 hours per word epoch including validation using earlier throughput, then replace the estimate with measured corrected-run timings. Avoid a 50-epoch commitment. Stop optional experiments first.
+
+### 4. Write and archive in parallel
+
+- [ ] Draft methods and dataset tables now. For each result capture the architecture, parent checkpoint, code revision, tokenizer, loss alignment, decoding rule, split hash, epoch, training images seen, elapsed GPU time and hardware. Verify the same image paths and references across systems.
+- [ ] Report character and word validation separately. Keep the old greedy baseline, compatibility recovery and any newly trained model in distinct rows. Include loss curves within each objective, CER/WER curves, exact accuracy by length, common insertions/deletions, and paired prediction examples. Treat the 24-image check as debugging evidence only.
+- [ ] State that all model choices used validation data. Record any unequal training budgets, label overlap and the difference between synthetic images and independent scans. Do not claim held-out test performance. Put independent capture evaluation in future work unless already available and untouched.
+- [ ] Back up checkpoints and tokenizer files on both machines or separate storage. Keep compact metrics, scripts and reports in version control. Verify a restored model reproduces a fixed sample before deleting anything.
+
+## Background and earlier pilot protocol
 
 ## Objective and controls
 

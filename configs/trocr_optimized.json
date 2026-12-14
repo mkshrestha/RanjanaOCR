@@ -1,0 +1,25 @@
+{
+  "pretrained": "microsoft/trocr-base-printed",
+  "seed": 42,
+  "optim": "adafactor",
+  "learning_rate": 0.00005,
+  "warmup_ratio": 0.1,
+  "weight_decay": 0.01,
+  "gradient_checkpointing": false,
+  "eval_num_beams": 1,
+  "dataloader_num_workers": 2,
+  "dataloader_persistent_workers": true,
+  "preprocessing": {"deskew": false, "binarize": false, "clahe": true},
+  "stage_defaults": {
+    "characters": {
+      "output_dir": "outputs/trocr/stage1_characters_corrected",
+      "epochs": 50,
+      "batch_size": 8,
+      "gradient_accumulation_steps": 2,
+      "eval_batch_size": 16,
+      "max_target_length": 64,
+      "extend_iast_vocab": true,
+      "dynamic_padding": true
+    }
+  }
+}
