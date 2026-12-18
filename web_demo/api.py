@@ -38,7 +38,7 @@ def checkpoint_path(name):
     path = ROOT / Path(os.environ.get(variable, default)).expanduser()
     # Preserve the original demo model after archiving the ACER character run.
     if name == "trocr" and variable not in os.environ and not path.exists():
-        archived = ROOT / "outputs/archive/trocr/acer/stage1_characters/best"
+        archived = ROOT / "archive/trocr/acer/stage1_characters/best"
         if (archived / "model.safetensors").is_file():
             return archived.resolve()
     return path.resolve()

@@ -67,7 +67,7 @@ def inspect_batch(model, tok, batch, samples, device):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    legacy = Path("outputs/archive/trocr/dell/stage2_words_iast/checkpoint-28125")
+    legacy = Path("archive/trocr/dell/stage2_words_iast/checkpoint-28125")
     if not legacy.is_dir():
         legacy = Path("outputs/trocr/stage2_words_iast/checkpoint-28125")
     parser.add_argument("--checkpoint", type=Path, default=legacy)

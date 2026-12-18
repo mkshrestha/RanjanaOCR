@@ -58,7 +58,16 @@ def parse_args() -> argparse.Namespace:
     checkpoint = parser.add_mutually_exclusive_group()
     checkpoint.add_argument("--resume-from", type=Path)
     checkpoint.add_argument("--init-from", type=Path, help="Character-stage checkpoint for the word stage")
+    parser.add_argument("--dataset", choices=("rendered", "photographed"), default="rendered")
+    pending = parser.add_mutually_exclusive_group()
+    pending.add_argument("--defer-validation", action="store_true", help="Save the first photo epochs for later validation")
+    pending.add_argument("--replay-from", type=Path, help="Validate deferred photo epochs before continuing")
     args = parser.parse_args()
+    if (args.defer_validation or args.replay_from) and (args.dataset != "photographed" or args.resume_from):
+        parser.error("Deferred validation requires a fresh photographed character run")
+    if args.dataset == "photographed":
+        if args.stage != "characters" or args.labels_csv or args.metadata_csv or args.split_manifest:
+            parser.error("Photographed training requires --stage characters and the independent capture manifests")
     if args.stage == "words" and not (args.init_from or args.resume_from):
         parser.error("--stage words requires --init-from or --resume-from")
     if args.init_from and args.stage != "words":
@@ -250,6 +259,12 @@ def _initialize_from_characters(model, vocabulary, path):
             model.classifier.bias[index].copy_(source.classifier.bias[old_index])
 
 
+def _photo_settings(config):
+    # Data and output paths change when validation becomes available.
+    skip = {"labels_csv", "metadata_csv", "split_manifest", "output_dir", "photo_sha256", "epochs"}
+    return {k:v for k,v in config.items() if k not in skip}
+
+
 def main() -> None:
     args = parse_args()
     root = args.project_root.resolve()
@@ -277,6 +292,16 @@ def main() -> None:
         config.get("output_dir", "outputs/crnn/checkpoints/default")
         if args.stage == "mixed" else f"outputs/crnn/{args.stage}"
     )
+    if args.dataset == "photographed":
+        from models.photo_data import manifest
+        labels_csv = metadata_csv = manifest(root, training_only=args.defer_validation)
+        config["photo_sha256"] = hashlib.sha256(labels_csv.read_bytes()).hexdigest()
+        output_default = "outputs/photographed/crnn/stage1_characters"
+        if args.defer_validation:
+            output_default += "_pending"
+            config["epochs"] = min(int(config["epochs"]), int(config["scheduler_patience"]) + 1)
+        config.update(dataset=args.dataset, labels_csv=labels_csv.relative_to(root).as_posix(),
+                      metadata_csv=metadata_csv.relative_to(root).as_posix())
     output_dir = resolve_project_path(args.output_dir, output_default, root)
     if args.resume_from is None and output_dir.exists() and any(output_dir.iterdir()):
         raise FileExistsError(f"Output directory is not empty: {output_dir}; choose a fresh --output-dir")
@@ -289,9 +314,11 @@ def main() -> None:
     samples = load_samples(
         labels_csv, metadata_csv, config["unicode_normalization"], config["strip_edge_whitespace"]
     )
-    split_names = ("train", "validation")
+    split_names = ("train",) if args.defer_validation else ("train", "validation")
     character_labels = []
-    if args.stage == "characters":
+    if args.dataset == "photographed":
+        assignments = load_split_manifest(labels_csv, samples, character_holdout=True)
+    elif args.stage == "characters":
         samples = sorted(
             (sample for sample in samples if sample.group_key.startswith("unit:C")),
             key=lambda sample: sample.image_path,
@@ -359,7 +386,7 @@ def main() -> None:
     last_path = output_dir / "last.pt"
 
     train_loader = _loader(datasets["train"], int(config["batch_size"]), int(config["num_workers"]), True, seed, device)
-    val_loader = _loader(
+    val_loader = None if args.defer_validation else _loader(
         datasets["validation"], int(config["batch_size"]), int(config["num_workers"]), False, seed, device
     )
     criterion = CTCLoss(blank=0, zero_infinity=True, reduction="mean")
@@ -387,6 +414,8 @@ def main() -> None:
             config["initialized_from"] = state["config"]["initialized_from"]
         if state["vocabulary"] != vocabulary:
             raise ValueError("Cannot resume: current training vocabulary differs from checkpoint")
+        if args.dataset == "photographed" and state["config"].get("photo_sha256") != config["photo_sha256"]:
+            raise ValueError("Photo data changed since checkpoint")
         if state.get("split_fingerprint") != split_fingerprint:
             raise ValueError("Cannot resume: current data/split manifest differs from checkpoint")
         model.load_state_dict(state["model_state"])
@@ -408,7 +437,18 @@ def main() -> None:
         stale_epochs = int(state.get("stale_epochs", 0))
         print(f"Resuming at epoch {start_epoch} from {resume_path}")
 
-    if args.stage != "mixed":
+    replay = []
+    if args.replay_from:
+        pending_dir = resolve_project_path(args.replay_from, "", root)
+        replay = sorted(pending_dir.glob("epoch-*.pt"))
+        if not replay or len(replay) > min(config["epochs"], int(config["scheduler_patience"]) + 1):
+            raise ValueError("Invalid number of deferred checkpoints")
+        if replay != [pending_dir / f"epoch-{i:03}.pt" for i in range(1, len(replay)+1)]:
+            raise ValueError("Deferred epochs must start at 1 and be consecutive")
+        train_hash = hashlib.sha256(manifest(root, training_only=True).read_bytes()).hexdigest()
+    if args.dataset == "photographed":
+        split_manifest.write_bytes(labels_csv.read_bytes())
+    elif args.stage != "mixed":
         write_split_manifest(split_manifest, samples, assignments)
     history_path = output_dir / "history.jsonl"
     with history_path.open("w", encoding="utf-8") as handle:
@@ -437,19 +477,47 @@ def main() -> None:
     patience = int(config["early_stopping_patience"])
     for epoch in range(start_epoch, int(config["epochs"]) + 1):
         started = time.perf_counter()
-        train_loss, _ = _run_epoch(
-            model,
-            train_loader,
-            criterion,
-            optimizer,
-            scaler,
-            device,
-            use_amp,
-            float(config["gradient_clip_norm"]),
-            True,
-            config["unicode_normalization"],
-            config["strip_edge_whitespace"],
-        )
+        prior_seconds = 0.0
+        if epoch <= len(replay):
+            saved = torch.load(replay[epoch-1], map_location="cpu", weights_only=False)
+            if (saved["epoch"] != epoch or saved["config"]["photo_sha256"] != train_hash
+                    or saved["vocabulary"] != vocabulary or saved["settings"] != _photo_settings(config)):
+                raise ValueError("Deferred training data or settings changed")
+            model.load_state_dict(saved["model_state"])
+            optimizer.load_state_dict(saved["optimizer_state"])
+            if saved["scaler_state"]:
+                scaler.load_state_dict(saved["scaler_state"])
+            train_loader.generator.set_state(saved["loader_rng"])
+            random.setstate(saved["python_rng_state"])
+            np.random.set_state(saved["numpy_rng_state"])
+            torch.set_rng_state(saved["torch_rng_state"])
+            if torch.cuda.is_available() and saved["cuda_rng_state"]:
+                torch.cuda.set_rng_state_all(saved["cuda_rng_state"])
+            train_loss = saved["train_loss"]
+            prior_seconds = saved["train_seconds"]
+            print(f"Validating saved epoch {epoch}")
+        else:
+            train_loss, _ = _run_epoch(
+                model,
+                train_loader,
+                criterion,
+                optimizer,
+                scaler,
+                device,
+                use_amp,
+                float(config["gradient_clip_norm"]),
+                True,
+                config["unicode_normalization"],
+                config["strip_edge_whitespace"],
+            )
+        if args.defer_validation:
+            snapshot = _checkpoint_payload(model, optimizer, scheduler, scaler, epoch, best_cer,
+                                           config, vocabulary, history, stale_epochs, split_fingerprint)
+            snapshot.update(train_loss=train_loss, train_seconds=time.perf_counter()-started,
+                            settings=_photo_settings(config), loader_rng=train_loader.generator.get_state())
+            save_checkpoint(output_dir / f"epoch-{epoch:03}.pt", snapshot)
+            print(f"Saved epoch {epoch}, train loss {train_loss:.5f}. Validation pending.")
+            continue
         val_loss, val_metrics = _run_epoch(
             model,
             val_loader,
@@ -471,7 +539,7 @@ def main() -> None:
             "validation_loss": val_loss,
             "learning_rate": optimizer.param_groups[0]["lr"],
             "validation": val_metrics,
-            "epoch_seconds": time.perf_counter() - started,
+            "epoch_seconds": prior_seconds + time.perf_counter() - started,
         }
         history.append(epoch_row)
         print(
@@ -502,6 +570,9 @@ def main() -> None:
             print(f"Early stopping after {stale_epochs} epochs without improved validation CER")
             break
 
+    if args.defer_validation:
+        print("Paused for Capture 2. Keep all pending checkpoints for validation.")
+        return
     _save_curves(output_dir / "training_curves.png", history)
     print(f"Training finished. Best checkpoint: {best_path}")
     if args.stage == "mixed":

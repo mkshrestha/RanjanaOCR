@@ -1,4 +1,8 @@
-# Print and recapture Ranjana characters
+﻿# Print and recapture Ranjana characters and words
+
+**Current character collection** — Use the [balanced packet](CHARACTERS.md) in `outputs/photographed/characters/capture1/`. The [combined pilot](pilots/COMBINED.md), [character pilot](pilots/PHOTO_PILOT.md) and [legacy printing instructions](pilots/LEGACY.md) describe earlier packets.
+
+**Later document experiment** — Discuss pages containing large headings, subheadings, smaller body text, footnotes and varying line spacing. Measure line detection, word separation and reading order separately from recognition on correctly cropped words. Include real phone captures without grid coordinates. Keep these pages separate from the collection used for tuning.
 
 This module produces A4 sheets from the clean character originals and recovers labeled PNG crops from a scan or photo. Run the commands from the repository root.
 
@@ -8,63 +12,52 @@ Install the capture dependencies in your Python environment. The module uses the
 python -m pip install "opencv-python-headless>=4.9" Pillow numpy reportlab
 ```
 
-## Full character collection
 
-The full print job contains 1,869 character entries in both fonts. It uses 78 A4 pages, with 48 images on each full page and 42 on the last page. Use the PDF and its matching manifest from the same packet.
+## Capture 1
 
-```text
-datasets/raw/images/originals/characters/            Clean rendered source images
-outputs/print_capture/full_characters/
-  print_packet/                                     A4 PDF and print_manifest.csv
-  captures/
-    scans/                                          Full-page flatbed scans
-    photos/                                         Full-page phone captures
-  recovered/
-    scans/                                          Scan crops and labels, one folder per capture
-    photos/                                         Photo crops and labels, one folder per capture
-  training/                                        Future augmentation and split outputs
-```
+See [photographic training](../research/B_photographed/README.md) for the training package, the selection of all 3,738 crops and the separate validation plan. The per-page review lists are diagnostic. Keep both sets of rows when reproducing the full training collection.
 
-Print single-sided at 100% on A4. Capture each complete page, with all four markers and the large QR visible. Save flatbed images as `captures/scans/P001_scan.png` (or use the file's actual JPEG extension). Save phone images as `captures/photos/P001_photo.jpg` or `P001_phone_document.jpg`. Use the page number printed on the sheet and keep the phone's original resolution. Record phone document-mode images under photos so their capture method stays clear.
+Use the refined crops. The first pass is stored in [capture1_first_pass.zip](../archive/print_capture/capture1_first_pass.zip). Extract it into the capture1 folder only to repeat the first pass. Baseline predictions remain available without extraction.
 
-Check that the print shop produces a legible first page before running the rest of the packet. Sample a page near the end as well. The cropper checks the QR and packet identity before exporting.
+The older [78-page job and density trials](pilots/LEGACY.md) are archived.
 
-```powershell
-$packet = "outputs/print_capture/full_characters"
-python -m print_capture recover --manifest "$packet/print_packet/print_manifest.csv" --image "$packet/captures/scans/P001_scan.png" --output "$packet/recovered/scans/P001_preview"
-python -m print_capture recover --manifest "$packet/print_packet/print_manifest.csv" --image "$packet/captures/photos/P001_photo.jpg" --capture-type photo --output "$packet/recovered/photos/P001_preview"
-```
+## Balanced word collection
 
-After checking each overlay, rerun the corresponding command with `--export` and use a new output directory such as `recovered/scans/P001` or `recovered/photos/P001`. The earlier pilot PDFs, captures, recovered crops, and scoring files are stored in `outputs/print_capture/pilot_archive.zip`. For future OCR checks, the Stage 1 checkpoint is at `outputs/crnn/stage1_characters/best.pt`.
+Use only `outputs/photographed/words/balanced/`. Each batch pairs a print.pdf with its own print_manifest.csv. Keep both files and back up the directory. The 13 packet IDs are specific to this run. Page numbers and corner markers restart in each packet. Never use a page number alone to label a photo.
 
-The planned comparison with character pretraining uses two fonts for one chosen capture method, four augmented variants per original capture, and the same per-label holdout for the scratch and fine-tuned models. Save augmented data and split records under `training/` after recovery. Under that protocol, validation measures held-out variants of the collected captures. For a separate fresh-capture test, keep its sheets and all their derivatives out of training.
+| Size | Grid | Train images | Validation images | Train sheets | Validation sheets |
+|---|---|---:|---:|---:|---:|
+| Large | 5 × 16 | 18,000 | 2,000 | 225 | 25 |
+| Medium | 6 × 18 | 54,000 | 6,000 | 500 | 56 |
+| Small | 7 × 20 | 18,000 | 2,000 | 129 | 15 |
 
-## Prepare and capture a pilot sheet
+Each split has the same size proportions and equal font counts within each size. Each word ID gets at least one medium view. The two fonts may be on different pages. Use the manifest for every cell. Some last pages deliberately have unused space.
+
+### Before bulk printing
+
+Print page 1 of train_large_01, train_medium_01 and train_small_01 at actual size, single-sided on A4. Photograph all four markers and the QR in one frame at original phone resolution. Keep photos grouped by batch. For a preview, substitute the corresponding folder and photo path and use a fresh review directory.
 
 ```powershell
-python -m print_capture prepare --output outputs/print_capture/pilot
+$b = "outputs/photographed/words/balanced/train_small_01"
+python -m print_capture recover --manifest "$b/print_manifest.csv" --image "photo.jpg" --capture-type photo --register --normalize --output "$b/review/P001"
 ```
 
-The pilot selects 24 entries across the inventory and places both fonts side by side in a 6-column by 8-row grid. New sheets print each original canvas with its margins and record the canvas bounds and pixel dimensions. Recovery uses that geometry to restore framing for each crop. Keep the PDF and matching CSV together. New sheets use a larger QR code, and recovery still recognizes the earlier layout. To make sheets for the full inventory later, use `--limit-units 0` and a new output directory.
+If QR decoding fails, check the footer manually. Marker IDs repeat across packets, so a manual entry needs independent confirmation of the printed packet. Check the preview and labels before export. If the three photos pass, keep them and skip those pages in the bulk job.
 
-Print the PDF on A4 at **actual size (100%)**. Scan the entire page, including the four corner markers and QR code, and save it as a PNG or JPEG. For a photo, keep the sheet flat and the whole page visible and use `--capture-type photo` in both commands below.
+### Allocation and checks
 
-For difficult photos, install the optional QR fallback with `python -m pip install zxing-cpp`. Recovery tries it on the original capture and an expanded QR region when the built-in decoder cannot read the aligned QR. The decoded page and packet still have to match the manifest.
+The frozen rendered split contains 45,000 train and 5,000 validation IDs. Preserve both fonts, all flagged cases and the original split. Use the shared_label, shared_ink and ambiguous_ink flags for sensitivity analysis. Training and validation IDs are disjoint, but some IAST labels and ink patterns overlap. Use the separate source_review.csv to inspect likely dotted circles and initial combining marks. It is a heuristic, not a linguistic audit.
 
-## Preview and export
+The small-grid screen simulates a 1,200-pixel-high page with blur. If either font falls below 25 pixels on the shorter ink dimension or 0.91 binary ink intersection-over-union, both stay out of small. Shared labels, shared ink and ambiguous ink receive the same protection. These thresholds are engineering choices. The large grid prioritizes fragile examples while retaining random variety. Small views are sampled across label lengths and virama counts among eligible IDs. Neither split uses model predictions for allocation.
+
+To reproduce on a fresh copy with original PNGs, vocabulary and CRNN split, run these modules in order with the capture dependencies and pypdfium2 installed. Preserve any printed set before regeneration.
 
 ```powershell
-python -m print_capture recover --manifest outputs/print_capture/pilot/print_manifest.csv --image P001_scan.png --output outputs/print_capture/scan_preview
+python -m print_capture.word_quality
+python -m print_capture.allocate_words
+python -m print_capture.words
+python -m print_capture.verify_words
+python -m print_capture.review_words
 ```
 
-Open `scan_preview/overlay.png` and check that each box contains one glyph and that its neighbors stay outside the box. Recovery uses the markers to align the page and the QR to verify its identity against the manifest. Missing markers, an unreadable or mismatched QR, and obvious blank cells require review or recapture.
-
-Once the overlay looks right, use the same capture and manifest with `--export` and a fresh output directory.
-
-```powershell
-python -m print_capture recover --manifest outputs/print_capture/pilot/print_manifest.csv --image P001_scan.png --output outputs/print_capture/P001_scan --export
-```
-
-The capture folder contains `overlay.png`, `capture_report.json`, `crops/`, and `scan_labels.csv`. CSV image paths are relative to that capture folder. The CSV preserves the source label, font, packet, page, and cell so you can trace any crop back to its printed original. The earlier pilot manifests are still supported and export grid-cell crops. The restored framing is intended for this known print layout. Evaluating arbitrary character photos requires a separate protocol that does not use reference image geometry.
-
-For a fresh-capture evaluation, track the physical sheet and keep its repeat captures together. Apply augmentation only to training crops under that protocol.
+Check verified.csv against index.csv before printing. The PDF audit compares every cell with the original trimmed raster and checks geometry, IDs, fonts, split, coverage, packet QR and corners. Physical capture still needs a separate check.

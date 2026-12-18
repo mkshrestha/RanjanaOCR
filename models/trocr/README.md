@@ -127,7 +127,7 @@ python -m models.trocr.predict \
 
 ## Word pilots and recovery
 
-The historical pilots use the original Dell IAST checkpoints in `outputs/archive/trocr/dell/` and fall back to the original `outputs/trocr/` paths on machines that still have them. Historical results are in `outputs/archive/trocr/dell/experiments/`.
+The historical pilots use the original Dell IAST checkpoints in `archive/trocr/dell/` and fall back to the original `outputs/trocr/` paths on machines that still have them. Historical results are in `archive/trocr/dell/experiments/`.
 
 Run one command at a time from the project root on the CUDA computer.
 Each writes a timestamped folder with a summary.csv and logs under

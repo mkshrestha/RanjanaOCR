@@ -1,19 +1,33 @@
 {
   "python.analysis.exclude": [
-    "**/.git", "**/.venv", "**/__pycache__", "**/node_modules",
-    "datasets/raw", "outputs", "Multiple files", "web_demo/frontend/dist"
+    "**/.git",
+    "**/.venv",
+    "**/__pycache__",
+    "**/node_modules",
+    "datasets/raw",
+    "outputs",
+    "archive",
+    "web_demo/frontend/dist"
   ],
   "files.watcherExclude": {
     "**/datasets/raw/images/**": true,
     "**/outputs/**": true,
-    "**/Multiple files/**": true,
     "**/.venv/**": true,
-    "**/node_modules/**": true
+    "**/node_modules/**": true,
+    "**/archive/**": true
   },
   "search.exclude": {
     "**/datasets/raw/images/**": true,
     "**/outputs/.tools/**": true,
-    "**/outputs/archive/**": true,
-    "**/Multiple files/**": true
+    "**/archive/**": true
+  },
+  "files.exclude": {
+    "**/__pycache__": true,
+    "**/.pytest_cache": true,
+    "**/node_modules": true,
+    "**/.venv": true,
+    "outputs/.tools": true,
+    "outputs/demo-*.log": true,
+    "web_demo/frontend/dist": true
   }
 }

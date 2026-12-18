@@ -1,4 +1,4 @@
-﻿"""Reproduce the web CRNN crop checks with local word validation images."""
+"""Reproduce the web CRNN crop checks with local word validation images."""
 import csv
 import random
 from pathlib import Path
@@ -39,7 +39,7 @@ def variants(gray):
 def main():
     torch.set_num_threads(2)
     path = checkpoint_path("crnn_word")
-    folder = Path("outputs/benchmarks/web_crops")
+    folder = Path("outputs/web_demo/word_crops")
     folder.mkdir(exist_ok=True, parents=True)
     with Path("outputs/crnn/stage2_words/evaluation/predictions.csv").open(encoding="utf-8-sig") as f:
         rows = [r for r in csv.DictReader(f) if "ORIGINAL" in r["image_path"]]

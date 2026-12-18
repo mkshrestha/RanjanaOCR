@@ -22,7 +22,8 @@ GRID = (34, 80, WIDTH - 34, HEIGHT - 57)
 MARKER_SIZE = 25
 MARKERS = ((28, 29), (WIDTH - 53, 29), (WIDTH - 53, HEIGHT - 53), (28, HEIGHT - 53))
 QR_X, QR_Y, QR_SIZE = WIDTH - 129, 10, 64
-QR_REGIONS = ((QR_X, QR_Y, QR_SIZE), (WIDTH - 104, 15, 39))
+LARGE_QR = (WIDTH - 149, 3, 82)
+QR_REGIONS = (LARGE_QR, (QR_X, QR_Y, QR_SIZE), (WIDTH - 104, 15, 39))
 SCALE = 4
 DICTIONARY = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_5X5_1000)
 
@@ -34,10 +35,10 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def box(index, inset=0):
+def box(index, inset=0, cols=COLS, rows=ROWS):
     left, top, right, bottom = GRID
-    w, h = (right - left) / COLS, (bottom - top) / ROWS
-    row, col = divmod(index, COLS)
+    w, h = (right - left) / cols, (bottom - top) / rows
+    row, col = divmod(index, cols)
     x, y = left + col * w, top + row * h
     return x + inset, y + inset, x + w - inset, y + h - inset
 
@@ -137,12 +138,24 @@ def prepare(args):
     print(f"Saved {pages} A4 sheet(s), {len(manifest)} glyphs: {output}")
 
 
-def align(image):
-    corners, ids, _ = cv2.aruco.ArucoDetector(DICTIONARY).detectMarkers(image)
+def align(image, *, max_error_pt=2, _retry_page=None):
+    params = cv2.aruco.DetectorParameters()
+    if _retry_page is not None:
+        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_CONTOUR
+    corners, ids, _ = cv2.aruco.ArucoDetector(DICTIONARY, params).detectMarkers(image)
     ids = [] if ids is None else ids.flatten().tolist()
+    if len(ids) > 4:
+        # A small ink fragment can decode as an extra tag. Only discard
+        # detections far smaller than even the smallest of the four largest.
+        areas = [cv2.contourArea(c) for c in corners]
+        cutoff = sorted(areas)[-4] * .1
+        keep = [i for i,area in enumerate(areas) if area >= cutoff]
+        ids, corners = [ids[i] for i in keep], [corners[i] for i in keep]
     if len(ids) != 4 or sorted(ids) != list(range(min(ids)//4*4, min(ids)//4*4+4)):
         raise ValueError(f"Expected four distinct corner markers from one page; detected {ids}")
     page = min(ids) // 4
+    if _retry_page is not None and page != _retry_page:
+        raise ValueError("Refined corner markers disagree with the original page")
     target = []
     for marker_id in ids:
         x, y = MARKERS[marker_id % 4]
@@ -154,7 +167,9 @@ def align(image):
     if transform is None:
         raise ValueError("Could not align page markers")
     error = np.linalg.norm(cv2.perspectiveTransform(source[None], transform)[0]-target, axis=1)
-    if error.max() > 2 * SCALE:
+    if error.max() > max_error_pt * SCALE:
+        if _retry_page is None:
+            return align(image, max_error_pt=max_error_pt, _retry_page=page)
         raise ValueError("Page markers disagree. Recapture with the paper flat and all corners visible")
     aligned = cv2.warpPerspective(image, transform, (round(WIDTH*SCALE), round(HEIGHT*SCALE)),
                                   borderValue=(255, 255, 255))
@@ -168,7 +183,7 @@ def pixels(bounds):
 def qr_regions(aligned, margin=0):
     for x, y, size in QR_REGIONS:
         x1, y1, x2, y2 = pixels((x-margin, y-margin, x+size+margin, y+size+margin))
-        yield aligned[y1:y2, x1:x2].copy()
+        yield aligned[max(0,y1):y2, max(0,x1):x2].copy()
 
 
 def decode_page_qr(aligned):
@@ -183,7 +198,36 @@ def decode_page_qr(aligned):
                 continue
             if key:
                 return key
+    # Retry low-contrast or blurred modules on the registered page, even
+    # when the optional native QR reader is unavailable.
+    for region in qr_regions(aligned):
+        gray = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+        sharp = cv2.addWeighted(gray, 2, cv2.GaussianBlur(gray, (0,0), 2), -1, 0)
+        binary = cv2.threshold(sharp, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
+        for variant in (sharp, binary, cv2.createCLAHE(2, (4,4)).apply(gray)):
+            try:
+                key = detector.detectAndDecode(cv2.copyMakeBorder(
+                    variant, 20,20,20,20, cv2.BORDER_CONSTANT, value=255))[0]
+            except cv2.error:
+                continue
+            if key:
+                return key
     return ""
+
+
+def verify_identity(capture, aligned, packet, page, manual=None):
+    """Page comes from all four markers. A readable conflict always vetoes recovery."""
+    key = decode_page_qr(aligned) or decode_photo_qr(capture, aligned)
+    identity = f"{packet}:{page}"
+    if manual and manual != identity:
+        raise ValueError("Manual packet or page disagrees with the manifest or corner markers")
+    if key:
+        if key != f"RC1:{identity}":
+            raise ValueError("Decoded QR conflicts with the manifest or corner markers")
+        return "qr"
+    if manual == identity:
+        return "manual + four markers"
+    raise ValueError("Unreadable QR. Check the printed footer and supply --manual-id PACKET:Pnnn")
 
 
 def decode_photo_qr(capture, aligned):
@@ -203,9 +247,27 @@ def decode_photo_qr(capture, aligned):
     return ""
 
 
+def cell_geometry(row, cell):
+    """Resolve original sheets, full density pages and mixed pilot strips."""
+    if "grid_cols" not in row:
+        cols, rows, offset, first, count = COLS, ROWS, 0., 1, ROWS
+    else:
+        cols, rows, first, count = (int(row[k]) for k in
+                                   ("grid_cols", "grid_rows", "first_cell", "band_rows"))
+        offset = float(row["band_offset_pt"])
+        if not (1 <= cols <= 32 and 1 <= count <= rows <= 48 and 1 <= first <= cell
+                and 0 <= offset <= (GRID[3]-GRID[1])*(1-count/rows)+.001):
+            raise ValueError("Invalid sheet dimensions")
+    index = cell-first
+    if not 0 <= index < cols*count:
+        raise ValueError("Invalid cell number")
+    x1,y1,x2,y2 = box(index, 1 if "grid_cols" in row else 5, cols, rows)
+    return (x1,y1+offset,x2,y2+offset), (index//cols+1,index%cols+1)
+
+
 def crop_cell(row, cell, capture, aligned, inverse):
     """Restore the printed canvas using its position and original pixel dimensions."""
-    cell_box = box(cell - 1, inset=5)
+    cell_box, _ = cell_geometry(row, cell)
     if "canvas_x_pt" in row:
         x, y, w, h = (float(row[f"canvas_{key}_pt"]) for key in ("x", "y", "width", "height"))
         width, height = (int(row[f"canvas_{key}_px"]) for key in ("width", "height"))
@@ -238,6 +300,13 @@ def crop_cell(row, cell, capture, aligned, inverse):
         capture, inverse @ canvas_to_page, (width, height),
         flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderValue=(255, 255, 255),
     )
+    if row.get("source_width"):
+        sw, sh, ox, oy = (int(row[k]) for k in
+                          ("source_width", "source_height", "source_x", "source_y"))
+        if not (0 <= ox <= sw-width and 0 <= oy <= sh-height and max(sw, sh) <= 4096):
+            raise ValueError("Invalid source canvas")
+        crop = cv2.copyMakeBorder(crop, oy, sh-height-oy, ox, sw-width-ox,
+                                  cv2.BORDER_CONSTANT, value=(255,255,255))
     return crop, (x1, y1, x2, y2)
 
 
@@ -254,22 +323,38 @@ def recover(args):
     rows = [row for row in manifest if row["page_id"] == page]
     if not rows or len({row["packet"] for row in manifest}) != 1:
         raise ValueError(f"{page} is missing or the manifest mixes packets")
-    key = decode_page_qr(aligned) or decode_photo_qr(capture, aligned)
-    if key != f"RC1:{rows[0]['packet']}:{page}":
-        raise ValueError("Page QR is unreadable or does not match the manifest")
+    method = verify_identity(capture, aligned, rows[0]["packet"], page, getattr(args,"manual_id",None))
     cells = [int(row["cell"]) for row in rows]
-    if len(set(cells)) != len(cells) or any(not 1 <= cell <= CELLS for cell in cells):
+    if len(set(cells)) != len(cells):
         raise ValueError("Invalid or duplicate manifest cells")
-    if any((int(row["row"]), int(row["column"])) != ((cell - 1) // COLS + 1, (cell - 1) % COLS + 1)
+    if any((int(row["row"]), int(row["column"])) != cell_geometry(row, cell)[1]
            for cell, row in zip(cells, rows)):
         raise ValueError("Manifest row or column disagrees with the cell number")
     preview = aligned.copy()
     crops = []
     warnings = []
     inverse = np.linalg.inv(transform)
-    for cell, row in zip(cells, rows):
-        crop, (x1, y1, x2, y2) = crop_cell(row, cell, capture, aligned, inverse)
+    register = getattr(args,"register",False)
+    normalize = getattr(args,"normalize",False)
+    if (register or normalize) and not all(row.get("source_width") for row in rows):
+        raise ValueError("Local correction requires a centered density pilot manifest")
+    if register:
+        from .registration import offsets, translated
+        shifts = offsets(aligned,rows)
+        if getattr(args,"refine_centered",False):
+            from .registration import refine_centered
+            shifts = refine_centered(aligned,rows,shifts)
+    for i,(cell, row) in enumerate(zip(cells, rows)):
+        mapping = translated(inverse, shifts[i]) if register else inverse
+        crop, (x1, y1, x2, y2) = crop_cell(row, cell, capture, aligned, mapping)
+        if register:
+            dx,dy = map(round,shifts[i])
+            x1,y1,x2,y2 = x1+dx,y1+dy,x2+dx,y2+dy
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        if normalize:
+            from .registration import normalize_paper
+            gray = np.asarray(normalize_paper(Image.fromarray(gray),row))
+            crop = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
         flagged = np.count_nonzero(gray < 120) < 30
         if flagged:
             warnings.append(cell)
@@ -283,19 +368,27 @@ def recover(args):
         staging.mkdir()
         save_png(staging / "overlay.png", preview)
         report = {"page_id": page, "packet": rows[0]["packet"], "capture": str(args.image.resolve()),
-                  "capture_type": args.capture_type, "cells": len(rows), "flagged_cells": warnings}
+                  "capture_type": args.capture_type, "cells": len(rows), "flagged_cells": warnings,
+                  "identification": method, "register":register, "normalize":normalize,
+                  "refine_centered":getattr(args,"refine_centered",False)}
         (staging / "capture_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         if args.export and not warnings:
             (staging / "crops").mkdir()
             labels = []
             for row, crop in crops:
-                name = f"{page}_r{int(row['row']):02d}_c{int(row['column']):02d}.png"
+                prefix = f"{page}_{int(row['cell']):03d}" if "grid_cols" in row else page
+                name = f"{prefix}_r{int(row['row']):02d}_c{int(row['column']):02d}.png"
                 path = f"crops/{name}"
                 save_png(staging / path, crop)
                 labels.append({"image_path": path, "label": row["label"],
                                **{k: v for k, v in row.items() if k != "label"},
                                "capture_type": args.capture_type})
-            write_csv(staging / "scan_labels.csv", labels)
+            accepted = [r for r in labels if not r.get("review")]
+            review = [r for r in labels if r.get("review")]
+            if accepted:
+                write_csv(staging / "scan_labels.csv", accepted)
+            if review:
+                write_csv(staging / "review_labels.csv", review)
         staging.rename(output)
     if warnings:
         raise ValueError(f"Possible blank cells {warnings}. Inspect {output / 'overlay.png'} and recapture")
@@ -320,11 +413,17 @@ def main():
     capture = commands.add_parser("recover")
     capture.add_argument("--manifest", type=Path, required=True)
     capture.add_argument("--image", type=Path, required=True)
+    capture.add_argument("--manual-id", help="Unreadable QR only. Type the footer as PACKET:Pnnn")
+    capture.add_argument("--register", action="store_true", help="Correct local shifts in centered pilot grids")
+    capture.add_argument("--refine-centered", action="store_true", help="Refine individual centered character cells after registration")
+    capture.add_argument("--normalize", action="store_true", help="Normalize local paper brightness")
     capture.add_argument("--output", type=Path, required=True)
     capture.add_argument("--capture-type", choices=("scan", "photo"), default="scan")
     capture.add_argument("--export", action="store_true", help="Export crops and labels after reviewing a preview")
     capture.set_defaults(run=recover)
     args = parser.parse_args()
+    if getattr(args,"refine_centered",False) and not args.register:
+        parser.error("--refine-centered requires --register")
     try:
         args.run(args)
     except (OSError, ValueError, KeyError, cv2.error) as error:

@@ -29,7 +29,7 @@ def main():
     parser.add_argument("mode", choices=["speed", "quality", "warmup", "decode"])
     parser.add_argument("--lr", choices=["1e-5", "5e-5"], help="Winning LR for warmup trials")
     parser.add_argument("--effective", type=int, choices=[16, 32], help="Winning batch for warmup trials")
-    legacy = Path("outputs/archive/trocr/dell/stage2_words_iast/checkpoint-28125")
+    legacy = Path("archive/trocr/dell/stage2_words_iast/checkpoint-28125")
     if not legacy.is_dir():
         legacy = Path("outputs/trocr/stage2_words_iast/checkpoint-28125")
     parser.add_argument("--checkpoint", type=Path, default=legacy)
@@ -40,7 +40,7 @@ def main():
         parser.error("warmup requires --lr and --effective from the quality results")
     if args.mode != "warmup" and (args.lr or args.effective):
         parser.error("--lr and --effective apply only to warmup")
-    source = Path("outputs/archive/trocr/dell/stage1_characters_iast/best")
+    source = Path("archive/trocr/dell/stage1_characters_iast/best")
     if not source.is_dir():
         source = Path("outputs/trocr/stage1_characters_iast/best")
     if args.mode == "decode":

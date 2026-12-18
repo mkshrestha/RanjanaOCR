@@ -18,7 +18,7 @@ Use one complete word at its original resolution. Keep marks above and below the
 
 The adapter checks ink bounds and estimates the headline position on a grayscale copy. It keeps already well-framed inputs or tries five aspect-preserving scales. The model reads grayscale pixels, and repeated readings contribute to a weighted vote. Document mode uses the same candidate scales with line-level alignment. The original model evaluation and character pipeline stay unchanged.
 
-Run `python -m web_demo.benchmark_crops` from the repository root with the local word checkpoint, evaluation CSV and rendered images. It writes paired results to `outputs/benchmarks/web_crops/verification.csv`.
+Run `python -m web_demo.benchmark_crops` from the repository root with the local word checkpoint, evaluation CSV and rendered images. It writes paired results to `outputs/web_demo/word_crops/verification.csv`.
 
 ### Crop robustness check
 
@@ -60,7 +60,7 @@ python -m uvicorn web_demo.api:app --host 127.0.0.1 --port 8000
 
 Open http://127.0.0.1:8000. If inference dependencies are missing, install the appropriate CRNN and TrOCR requirements from `models/crnn/requirements-crnn.txt` and `models/trocr/requirements-trocr.txt`.
 
-If the default TrOCR export is absent, the demo can still use the archived ACER export at `outputs/archive/trocr/acer/stage1_characters/best`. An explicit `RANJANA_TROCR_CHECKPOINT` always takes precedence. Copying a DELL training export into the workspace does not switch the demo automatically.
+If the default TrOCR export is absent, the demo can still use the archived ACER export at `archive/trocr/acer/stage1_characters/best`. An explicit `RANJANA_TROCR_CHECKPOINT` always takes precedence. Copying a DELL training export into the workspace does not switch the demo automatically.
 
 The two CRNN defaults are shown below. Override these paths before starting the server if the weights are stored elsewhere.
 

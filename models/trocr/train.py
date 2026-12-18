@@ -148,6 +148,7 @@ def write_run_config(output_dir: Path, args, train_rows, val_rows, device: str) 
         "config": args.config,
         "pretrained": str(args.pretrained),
         "stage": args.stage,
+        "dataset": args.dataset,
         "extend_iast_vocab": args.extend_iast_vocab,
         "added_iast_tokens": args.added_iast_tokens,
         "iast_token_ids": args.iast_token_ids,
@@ -295,7 +296,14 @@ def parse_args() -> argparse.Namespace:
     if defaults.keys() - allowed:
         parser.error(f"Unknown stage settings: {sorted(defaults.keys() - allowed)}")
     parser.set_defaults(**defaults)
+    parser.add_argument("--dataset", choices=("rendered", "photographed"), default="rendered")
     args = parser.parse_args()
+    if args.dataset == "photographed":
+        if args.stage != "characters" or args.labels_csv or args.metadata_csv or args.split_manifest:
+            parser.error("Photographed training requires --stage characters and the independent capture manifests")
+        if not args.benchmark_steps and (not args.output_dir or args.output_dir == defaults.get("output_dir")):
+            args.output_dir = "outputs/photographed/trocr/stage1_characters"
+        args.holdout_per_class = 0
     if args.benchmark_steps and defaults and args.output_dir == defaults.get("output_dir"):
         parser.error("Use a separate --output-dir for the benchmark")
     if args.recovery_steps is None:
@@ -343,6 +351,8 @@ def load_comparison_rows(args, root, manifest_path):
         if split not in rows:
             raise ValueError("A matched stage requires a train/validation manifest")
         rows[split].append((sample.image_path, sample.label))
+    if getattr(args, "dataset", "rendered") == "photographed":
+        return rows["train"], rows["validation"]
     if args.stage == "characters":
         counts = Counter(sample.label for sample in samples)
         validation = Counter(label for _, label in rows["validation"])
@@ -406,7 +416,13 @@ def main() -> None:
     args.added_iast_tokens = []
     args.iast_token_ids = {}
     if stage_name:
-        manifest_path = resolve_project_path(args.split_manifest, f"outputs/crnn/{stage_name}/split.csv", root)
+        if args.dataset == "photographed":
+            from models.photo_data import manifest
+            manifest_path = manifest(root)
+            args.labels_csv = str(manifest_path)
+            args.metadata_csv = manifest_path
+        else:
+            manifest_path = resolve_project_path(args.split_manifest, f"outputs/crnn/{stage_name}/split.csv", root)
         if not manifest_path.is_file():
             raise FileNotFoundError(f"Copy the CRNN {args.stage} split.csv to {manifest_path} or set --split-manifest")
         if output_dir.is_dir() and any(output_dir.iterdir()) and resume_checkpoint is None:
@@ -458,7 +474,7 @@ def main() -> None:
 
     if stage_name:
         train_rows, val_rows = load_comparison_rows(args, root, manifest_path)
-        print(f"Loaded exact CRNN {args.stage} split: {manifest_path}")
+        print(f"Loaded shared {args.dataset} {args.stage} split: {manifest_path}")
     elif args.split_manifest:
         manifest_path = resolve_project_path(args.split_manifest, "datasets/splits/shared_splits.csv", root)
         train_rows = filter_by_unit_type(load_split_rows(manifest_path, "train"), tuple(args.unit_types))

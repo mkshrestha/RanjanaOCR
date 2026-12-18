@@ -9,6 +9,7 @@ datasets/annotations/labels.csv
 datasets/splits/*.csv
 
 outputs/
+/archive/
 
 # Local transfers and downloaded model weights
 /Multiple files/

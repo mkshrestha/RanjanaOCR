@@ -1,2 +1,0 @@
-trial,status,train_samples_per_second,peak_allocated_mib,eval_samples_per_second,eval_peak_mib,eval_cer,eval_wer,eval_exact_match,train_loss,eval_loss
-baseline_eval4,failed,,,,,,,,,
